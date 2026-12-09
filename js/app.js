@@ -4,6 +4,8 @@ import {P, ic, HEART, HEART_D, hearts, COIN, cr} from './icons.js';
 import {makeSFX} from './sfx.js';
 import {pack, unpack} from './codec.js';
 import * as MP from './mp.js';
+import {viewHere, hereChip, startHerePoll, stopHerePoll, refreshHere} from './live.js';
+import {listVenues} from './rest.js';
 import {S, save, subscribe, getBackend, lvl, heartsWallet as wallet, byId, uid, resetAll} from './store.js';
 import {CATS, SPONSOR_COLOR, PLACE_LAYERS, addPlaceIcons, addPlaceLayers, setPlaceLabels, placeFromFeature, setSponsored,
   fetchOverpass, mergeOverpass, overpassFeatures, overpassReady, catOf, makePlaceMission, suggest, distM} from './places.js';
@@ -20,7 +22,7 @@ const fmtDist = m => m < 995 ? `${Math.max(10, Math.round(m / 10) * 10)} m` : `$
 const validLL = (a, b) => Number.isFinite(+a) && Number.isFinite(+b) && Math.abs(+a) <= 90 && Math.abs(+b) <= 180 && a !== null && b !== null && a !== '' && b !== '';
 const validImg = s => typeof s === 'string' && s.length < 400000 && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(s);
 const clampR = r => Math.max(1, Math.min(3, Math.round(+r) || 1));
-const TYPES = [['spesa', 'Spesa'], ['regalo', 'Regalo'], ['cibo', 'Cibo'], ['vestiti', 'Vestiti'], ['casa', 'Casa'], ['auto', 'Auto'], ['soldi', 'Soldi'], ['amore', 'Amore']];
+const TYPES = [['spesa', 'Spesa'], ['regalo', 'Regalo'], ['cibo', 'Cibo'], ['vestiti', 'Vestiti'], ['casa', 'Casa'], ['auto', 'Auto'], ['soldi', 'Soldi'], ['amore', 'Affetto']];
 const TYPE_KEYS = TYPES.map(t => t[0]);
 const TYPE_LABEL = Object.fromEntries(TYPES);
 const PHR = ['', 'lo apprezzerà', 'apprezzerà molto', 'ti adorerà'];
@@ -72,7 +74,7 @@ function initMap() {
   map.on('move', placeCard);
   map.on('rotate', updateCompass);
   map.on('pitch', updateCompass);
-  map.on('moveend', () => { autoOverpass(); loadSponsored(); });
+  map.on('moveend', () => { autoOverpass(); loadSponsored(); declutter(); });
 }
 let netWarned = false;
 function netWarn() { if (netWarned) return; netWarned = true; toast('Mappa non raggiungibile: controlla la connessione', 'err'); }
@@ -88,7 +90,9 @@ async function loadSponsored() {
   if (!mapReady) return;
   try {
     const b = map.getBounds();
-    sponsoredList = await getBackend().listSponsored([b.getWest() - .05, b.getSouth() - .05, b.getEast() + .05, b.getNorth() + .05]);
+    const bbox = [b.getWest() - .05, b.getSouth() - .05, b.getEast() + .05, b.getNorth() + .05];
+    const [demo, venues] = await Promise.all([getBackend().listSponsored(bbox), listVenues(bbox).catch(() => [])]);
+    sponsoredList = venues.concat(S.settings.demo ? demo : []);
     setSponsored(map, sponsoredList);
   } catch (e) {}
 }
@@ -105,6 +109,21 @@ function addMarker(list, pos, el, onClick) {
   const m = new maplibregl.Marker({element: el, anchor: 'top-left', offset: [-32, -55]}).setLngLat([pos.lng, pos.lat]).addTo(map);
   list.push(m);
 }
+// etichette di distanza: nasconde quelle che si sovrappongono (prima le missioni più vicine)
+let declT = 0;
+function declutter() {
+  cancelAnimationFrame(declT);
+  declT = requestAnimationFrame(() => {
+    const els = [...document.querySelectorAll('#map .mk-dist')], kept = [];
+    els.forEach(e => { e.style.visibility = ''; });
+    const boxes = els.map(e => ({e, r: e.getBoundingClientRect(), d: parseFloat((e.textContent || '').replace(',', '.')) * (/km/.test(e.textContent) ? 1000 : 1) || 1e9}));
+    boxes.sort((a, b) => a.d - b.d);
+    for (const x of boxes) {
+      const r = x.r, hit = kept.some(k => !(r.right + 2 < k.left || r.left - 2 > k.right || r.bottom + 1 < k.top || r.top - 1 > k.bottom));
+      if (hit) x.e.style.visibility = 'hidden'; else kept.push(r);
+    }
+  });
+}
 const clearMarkers = list => { list.forEach(m => m.remove()); list.length = 0; };
 const distTo = pos => userPos ? fmtDist(distM(userPos, [pos.lat, pos.lng])) : '';
 
@@ -115,7 +134,7 @@ function refreshMap() {
   S.placeMissions.forEach(pm => {
     const c = CATS[pm.cat] || CATS.monumento;
     const el = mkEl(c.icon, 'place' + (pm.sponsor ? ' gold' : '') + (inRange(pm) ? ' near' : ''), distTo(pm),
-      `<div class="mk-cr">${COIN}<b>${pm.credits}</b></div>`);
+      `<div class="mk-cr">${COIN}<b>${onlineCredits(pm.credits, pm.placeId)}</b></div>`);
     el.style.setProperty('--mc', pm.sponsor ? SPONSOR_COLOR : c.color);
     addMarker(placeMarkers, pm, el, () => selectPlaceMission(pm.id));
   });
@@ -129,6 +148,7 @@ function refreshMap() {
   ms.forEach(m => m.objectives.forEach((o, i) => {
     if (o.pos) addMarker(missionMarkers, o.pos, mkEl(o.type, `${m.role}${m.status === 'completata' ? ' done' : ''}${m.done && m.done[i] ? ' ok' : ''}`, distTo(o.pos)), () => selectObj(m.id, i));
   }));
+  declutter();
   if (placeSel) { showCard(placeSel.pm ? cardPlaceMission(placeSel.pm) : cardPlace(placeSel.place), placeSel.pm || placeSel.place); return; }
   if (sel) {
     const m = byId(sel.id), o = m && m.objectives[sel.i];
@@ -184,19 +204,35 @@ function cardMission(m, i) {
   return cardHTML({top: m.name, title: o.goal, rew: m.reward, from: rec ? m.from : (S.me.name || 'Tu'), det: o.details, label: o.pos && o.pos.label, dist: d, right, isNew: m.isNew, closable: true});
 }
 const navLink = p => `https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}`; // solo link di navigazione esterna, nessun dato Google nella mappa
-function catBadge(cat, sponsor) {
+function catBadge(cat, sponsor, venue) {
   const c = CATS[cat] || CATS.monumento;
-  return `<span class="pbadge" style="--mc:${sponsor ? SPONSOR_COLOR : c.color}">${ic(sponsor ? 'star' : c.icon, 'sm')} ${sponsor ? 'Sponsorizzato' : esc(c.label)}</span>`;
+  return `<span class="pbadge" style="--mc:${sponsor ? SPONSOR_COLOR : c.color}">${ic(sponsor ? 'star' : c.icon, 'sm')} ${venue ? 'Locale aderente' : sponsor ? 'Sponsorizzato' : esc(c.label)}</span>`;
 }
+// crediti mostrati: offline quelli locali; online il server dà metà col solo GPS, pieni col QR del locale
+const qrHere = id => MP.MP.hereVerified && MP.MP.herePlace && MP.MP.herePlace.id === id;
+function onlineCredits(full, placeId) { return MP.loggedIn() && MP.MP.feat.qr && !qrHere(placeId) ? Math.round(full / 2) : full; }
+function creditNote(full, placeId, venue) {
+  if (!MP.loggedIn() || !MP.MP.feat.qr) return '';
+  if (qrHere(placeId)) return 'check-in col QR: crediti pieni';
+  return venue ? `solo GPS: metà · col QR del locale ${full}` : 'solo GPS: metà (i crediti pieni sono nei locali col QR)';
+}
+const venueInfo = pl => {
+  const v = pl.venue ? pl : (sponsoredList.find(x => x.id === pl.id && x.venue) || null);
+  if (!v) return '';
+  const offers = (v.offers || []).map(o => `<div class="sp-offer"><b>${esc(o.title)}</b> ${esc(o.reward || '')}${o.needs_people > 1 ? ` · venite in ${o.needs_people}` : ''}</div>`).join('');
+  const evs = (v.events || []).slice(0, 2).map(e => `<div class="sp-offer ev"><b>${esc(e.title)}</b> ${new Date(e.starts_at).toLocaleString('it-IT', {weekday: 'short', hour: '2-digit', minute: '2-digit'})}</div>`).join('');
+  return `${offers}${evs}<p class="mu sm qrhint">${ic('target', 'sm')} Al bancone c'è l'adesivo Missioni: inquadra il QR con la fotocamera per il check-in.</p>`;
+};
 function cardPlace(pl) {
   const c = CATS[pl.cat] || CATS.monumento, d = distTo(pl);
   const has = S.placeMissions.find(x => x.placeId === pl.id);
-  const credits = c.credits * (pl.sponsor ? pl.mult || 2 : 1);
+  const credits = onlineCredits(c.credits * (pl.sponsor ? pl.mult || 2 : 1), pl.id);
   return `<button class="mc-x" data-act="closeCard" aria-label="Chiudi">${ic('x')}</button>
-    <div class="mc-top pl">${catBadge(pl.cat, pl.sponsor)}${pl.demo ? '<span class="pdemo">Demo · locale finto</span>' : ''}</div>
+    <div class="mc-top pl">${catBadge(pl.cat, pl.sponsor, pl.venue)}${pl.demo ? '<span class="pdemo">Demo · locale finto</span>' : ''}</div>
     <div class="mc-title" style="margin:10px 0 4px">${esc(pl.name)}</div>
     <div class="mc-sub">${d ? 'a ' + d + ' da te' : 'Posto reale da OpenStreetMap'}</div>
-    ${pl.sponsor ? `<div class="sp-offer"><b>Crediti ×${pl.mult || 2}</b> ${esc(pl.offer || '')}</div>` : ''}
+    ${pl.sponsor && !pl.venue ? `<div class="sp-offer"><b>Crediti ×${pl.mult || 2}</b> ${esc(pl.offer || '')}</div>` : ''}
+    ${venueInfo(pl)}
     <div class="pc-acts">
       ${has ? `<button class="btn sm" data-act="openPM" data-id="${esc(has.id)}">${ic('target')} Contratto attivo · ${cr(has.credits)}</button>`
         : `<button class="btn sm" data-act="takePlace">${ic('target')} Missione nel posto · +${credits} crediti</button>`}
@@ -213,13 +249,15 @@ function cardPlaceMission(pm) {
       ? `<button class="btn ghost" disabled>${ic('nav')} Avvicinati: ${d < 1000 ? Math.round(d) + ' m' : fmtDist(d)} (serve ≤ ${ARRIVE_M} m)</button>`
       : `<button class="btn" data-act="hereTest" data-id="${esc(pm.id)}">${ic('pin')} Sono qui</button><p class="mu sm test-note">Senza GPS: modalità prova, il controllo della distanza è disattivato.</p>`);
   return `<button class="mc-x" data-act="closeCard" aria-label="Chiudi">${ic('x')}</button>
-    <div class="mc-top pl">${catBadge(pm.cat, pm.sponsor)}<span class="pkind">Missione nel posto</span>${pm.demo ? '<span class="pdemo">Demo · locale finto</span>' : ''}</div>
+    <div class="mc-top pl">${catBadge(pm.cat, pm.sponsor, pm.venue)}<span class="pkind">Missione nel posto</span>${pm.demo ? '<span class="pdemo">Demo · locale finto</span>' : ''}</div>
     <div class="mc-title" style="margin:10px 0 6px">${esc(pm.title)}</div>
-    <div class="mc-rew">${cr('+' + pm.credits)} <span>crediti${pm.mult > 1 ? ` (×${pm.mult} sponsor)` : ''}</span></div>
-    ${pm.sponsor && pm.offer ? `<div class="sp-offer">${esc(pm.offer)}</div>` : ''}
+    <div class="mc-rew">${cr('+' + onlineCredits(pm.credits, pm.placeId))} <span>crediti${pm.mult > 1 ? ` (×${pm.mult} sponsor)` : ''}</span></div>
+    ${MP.loggedIn() ? `<div class="mu sm">${creditNote(pm.credits, pm.placeId, pm.venue)}</div>` : ''}
+    ${pm.sponsor && pm.offer && !pm.venue ? `<div class="sp-offer">${esc(pm.offer)}</div>` : ''}
+    ${pm.venue ? venueInfo({id: pm.placeId}) : ''}
     ${MP.pmBonus(pm)}
     <div class="pc-acts">${action}</div>
-    ${MP.placeSection({id: pm.placeId, name: pm.name, cat: pm.cat, lat: pm.lat, lng: pm.lng})}
+    ${MP.placeSection({id: pm.placeId, name: pm.name, cat: pm.cat, lat: pm.lat, lng: pm.lng, venue: pm.venue})}
     <div class="mc-foot"><span>${ic('pin', 'sm')} ${esc(pm.name)}${d != null ? ' · ' + fmtDist(d) : ''}</span><a class="lnk" target="_blank" rel="noopener" href="${navLink(pm)}">Naviga ↗</a></div>`;
 }
 function showCard(html, pos) {
@@ -259,6 +297,8 @@ function renderHUD() {
   $('#hLv').textContent = `LV ${L_.l} · ${L_.title}`;
   $('#hXp i').style.width = (L_.into / L_.need * 100) + '%';
   $('#hHearts b').textContent = wallet();
+  const hc = MP.MP.enabled ? hereChip() : '';
+  if ($('#hHere').dataset.h !== hc) { $('#hHere').innerHTML = hc; $('#hHere').dataset.h = hc; }
   const target = myCredits(), el = $('#hCr b');
   if (target === shownCredits) { el.textContent = target; return; }
   const from = shownCredits, t0 = performance.now(); shownCredits = target;
@@ -396,13 +436,14 @@ function autoOverpass() {
   fetchOverpass([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]).then(f => mergeOverpass(map, f)).catch(() => {});
 }
 function pulseRadar() { const b = $('#scanBtn'); b.classList.remove('ping'); void b.offsetWidth; b.classList.add('ping'); }
+function collapseForCard() { if (!isDesk() && sheetI > 0) setSheet(0); }
 function selectPlace(pl) {
-  placeSel = {place: pl}; sel = null; SFX.click();
+  placeSel = {place: pl}; sel = null; SFX.click(); collapseForCard();
   refreshMap(); focusOn(pl, Math.max(map.getZoom(), 16.5));
 }
 function selectPlaceMission(id) {
   const pm = S.placeMissions.find(x => x.id === id); if (!pm) return;
-  placeSel = {pm}; sel = null; SFX.click();
+  placeSel = {pm}; sel = null; SFX.click(); collapseForCard();
   refreshMap(); focusOn(pm, Math.max(map.getZoom(), 16.5));
 }
 function takePlace(pl) {
@@ -446,7 +487,8 @@ async function completePlaceOnline(pm, simulated) {
   S.placeMissions = S.placeMissions.filter(x => x.id !== pm.id);
   placeSel = null; save(); render();
   const after = lvl(myXp());
-  const bits = [r.mult_sponsor > 1 ? `sponsor ×${r.mult_sponsor}` : '', r.mult_group > 1 ? `insieme al gruppo ×${r.mult_group}` : ''].filter(Boolean).join(' · ');
+  const bits = [r.mult_sponsor > 1 ? `sponsor ×${r.mult_sponsor}` : '', r.mult_group > 1 ? `insieme al gruppo ×${r.mult_group}` : '',
+    r.mult_qr != null && r.mult_qr < 1 ? 'solo GPS: metà' : r.verified ? 'check-in col QR' : ''].filter(Boolean).join(' · ');
   await fx({kicker: r.mult_group > 1 ? `Siete in ${r.group_peers_here + 1} qui: crediti ×2` : pm.sponsor ? 'Missione sponsorizzata' : 'Missione nel posto',
     sub: pm.title + (bits ? ` · ${bits}` : ''), credits: r.credits, lv: after.l > before ? after : null});
   renderHUD();
@@ -556,9 +598,10 @@ function pmItemHTML(pm) {
 }
 const V = {
   group() { return MP.viewGroup(); },
+  here() { return viewHere(); },
   list() {
     const act = S.missions.filter(m => m.status === 'attiva'), done = S.missions.filter(m => m.status === 'completata');
-    const tabs = `<div class="tabs t3"><button class="${listTab === 'posti' ? 'on' : ''}" data-act="tab" data-v="posti">Nei posti<b>${S.placeMissions.length}</b></button><button class="${listTab === 'attive' ? 'on' : ''}" data-act="tab" data-v="attive">Di coppia<b>${act.length}</b></button><button class="${listTab === 'completate' ? 'on' : ''}" data-act="tab" data-v="completate">Fatte<b>${done.length + S.completions.filter(c => c.kind === 'luogo').length}</b></button></div>`;
+    const tabs = `<div class="tabs t3"><button class="${listTab === 'posti' ? 'on' : ''}" data-act="tab" data-v="posti">Nei posti<b>${S.placeMissions.length}</b></button><button class="${listTab === 'attive' ? 'on' : ''}" data-act="tab" data-v="attive">Per amici<b>${act.length}</b></button><button class="${listTab === 'completate' ? 'on' : ''}" data-act="tab" data-v="completate">Fatte<b>${done.length + S.completions.filter(c => c.kind === 'luogo').length}</b></button></div>`;
     if (listTab === 'posti') {
       const pms = S.placeMissions.slice().sort((a, b) => (b.sponsor - a.sponsor) || (userPos ? distM(userPos, [a.lat, a.lng]) - distM(userPos, [b.lat, b.lng]) : 0));
       return `<div class="k">Missioni</div><div class="h1">Missioni nei posti</div>${tabs}
@@ -570,10 +613,10 @@ const V = {
     const rec = arr.filter(m => m.role === 'ricevuta'), sent = arr.filter(m => m.role === 'inviata');
     const block = (t, a) => a.length ? `<div class="k" style="margin:6px 0 8px">${t}</div>${a.map(itemHTML).join('')}` : '';
     const placesDone = listTab === 'completate' ? S.completions.filter(c => c.kind === 'luogo').slice(-30).reverse() : [];
-    return `<div class="k">Missioni</div><div class="h1">${listTab === 'attive' ? 'Missioni di coppia' : 'Completate'}</div>${tabs}
+    return `<div class="k">Missioni</div><div class="h1">${listTab === 'attive' ? 'Missioni per amici' : 'Completate'}</div>${tabs}
       ${arr.length ? block('Per te', rec) + block('Assegnate da te', sent) : ''}
       ${placesDone.length ? `<div class="k" style="margin:6px 0 8px">Nei posti</div>${placesDone.map(c => `<div class="hist">${esc(c.title)} <span>+${c.credits} cr · ${fmtDate(c.at)}${c.simulated ? ' · prova' : ''}</span></div>`).join('')}` : ''}
-      ${!arr.length && !placesDone.length ? `<div class="empty">${ic('pin', 'big')}<p>${listTab === 'attive' ? 'Nessuna missione di coppia attiva.<br>Creane una e mandala al partner.' : 'Ancora nessuna missione completata.'}</p>${listTab === 'attive' ? `<button class="btn ghost" data-act="go" data-v="edit">${ic('plus')} Crea missione</button>` : ''}</div>` : ''}`;
+      ${!arr.length && !placesDone.length ? `<div class="empty">${ic('pin', 'big')}<p>${listTab === 'attive' ? 'Nessuna missione per amici attiva.<br>Creane una e mandala a un amico.' : 'Ancora nessuna missione completata.'}</p>${listTab === 'attive' ? `<button class="btn ghost" data-act="go" data-v="edit">${ic('plus')} Crea missione</button>` : ''}</div>` : ''}`;
   },
   edit() {
     const d = draft, o = curObj();
@@ -581,7 +624,7 @@ const V = {
       <div class="k">Missione</div><div class="h1">Nuova missione</div>
       <div class="row">
         <div class="fld"><label class="k" for="fName">Nome missione</label><input id="fName" class="in" data-f="name" maxlength="40" placeholder="È arrivato un pacco" value="${esc(d.name)}"></div>
-        <div class="fld"><label class="k" for="fPer">Per</label><input id="fPer" class="in" data-f="per" maxlength="24" placeholder="Lui" value="${esc(d.per)}"></div>
+        <div class="fld"><label class="k" for="fPer">Per</label><input id="fPer" class="in" data-f="per" maxlength="24" placeholder="Nome" value="${esc(d.per)}"></div>
       </div>
       ${d.objectives.length > 1 ? `<div class="otabs">${d.objectives.map((x, i) => `<button class="${i === d.cur ? 'on' : ''}" data-act="otab" data-i="${i}">Obiettivo ${i + 1}</button>`).join('')}</div>` : ''}
       <div class="fld"><label class="k" for="fGoal">Missione / Obiettivo${d.objectives.length > 1 ? ' ' + (d.cur + 1) : ''}</label><input id="fGoal" class="in" data-o="goal" maxlength="60" placeholder="Ritira il mio ordine Vinted" value="${esc(o.goal)}"></div>
@@ -618,7 +661,7 @@ const V = {
       <div class="stat-row"><span class="chip ${act ? '' : 'ok'}">${act ? 'Attiva' : 'Completata'}</span><span class="rew-line">+${hearts(m.reward)} ${esc(rec ? m.from : (S.me.name || 'Tu'))} ${PHR[m.reward]}</span></div>
       <div class="k mt">Obiettivi${rec && act && m.objectives.length > 1 ? `<span class="opt">${nDone}/${m.objectives.length} fatti</span>` : ''}</div>${objs}
       ${m.status === 'completata' ? `<div class="proof"><div class="k">Prova</div>${m.proof && validImg(m.proof) ? `<img src="${m.proof}" alt="Foto prova">` : '<div class="mu sm" style="margin:6px 0">Nessuna foto</div>'}${m.note ? `<p class="note">“${esc(m.note)}”</p>` : ''}<div class="mu sm">Completata ${fmtDate(m.completedAt)}${!rec && m.by ? ' da ' + esc(m.by) : ''}</div></div>` : ''}
-      ${!rec && act ? '<p class="mu sm mt">Quando il partner completa la missione ti manda un link di risposta: aprilo per vedere la prova.</p>' : ''}
+      ${!rec && act ? '<p class="mu sm mt">Quando un amico completa la missione ti manda un link di risposta: aprilo per vedere la prova.</p>' : ''}
       <div class="meta mu">${rec ? 'Ricevuta' : 'Creata'} ${fmtDate(m.receivedAt || m.createdAt)}</div>
       <button class="btn txt danger" data-act="del" data-id="${esc(m.id)}">${ic('trash')} Elimina missione</button>`;
   },
@@ -627,13 +670,13 @@ const V = {
     return `<div class="k">Negozio</div><div class="h1">Premi</div>
       <div class="wallet"><div>${HEART}<b>${w}</b></div><span>cuori da spendere<br><small>${S.wallet.earned} guadagnati in totale</small></span></div>
       <div class="wallet cr-w"><div>${COIN}<b>${S.wallet.credits}</b></div><span>crediti di gioco<br><small>per ora servono per i livelli · ${S.wallet.creditsEarned} guadagnati</small></span></div>
-      <div class="k mt">Premi scelti da ${esc(S.partnerRewardsFrom || S.me.partner || 'il partner')}</div>
+      <div class="k mt">Premi scelti da ${esc(S.partnerRewardsFrom || S.me.partner || 'un amico')}</div>
       ${pr.length ? pr.map((r, i) => `<div class="rw"><div class="rw-e">${esc(r.e || '🎁')}</div><div class="rw-n">${esc(r.n)}</div><button class="rw-b" data-act="buy" data-i="${i}" ${w < r.c ? 'disabled' : ''}>${r.c} ${HEART}</button></div>`).join('')
-        : '<div class="empty sm mu">Ancora nessun premio: arriveranno insieme alla prossima missione del partner.</div>'}
+        : '<div class="empty sm mu">Ancora nessun premio: arriveranno insieme alla prossima missione di un amico.</div>'}
       ${S.purchases.length ? `<div class="k mt">Riscattati da te</div>${S.purchases.slice(0, 30).map(p => `<div class="hist">${esc(p.e)} ${esc(p.n)} <span>−${p.c}♥ · ${fmtDate(p.at)}</span>${p.code ? `<button class="lnk" data-act="resendBuy" data-id="${esc(p.id)}">invia buono</button>` : ''}</div>`).join('')}` : ''}
       ${S.redeems.length ? `<div class="k mt">Buoni ricevuti</div>${S.redeems.map(r => `<div class="hist ${r.done ? 'ok' : ''}">${esc(r.e)} <b>${esc(r.by)}</b> ${esc(r.n)} <span>${r.c}♥ · ${fmtDate(r.at)}</span><button class="lnk" data-act="redeemDone" data-id="${esc(r.id)}">${r.done ? 'fatto ✓' : 'segna fatto'}</button></div>`).join('')}` : ''}
       <div class="k mt">I premi che offri tu</div>
-      <p class="mu sm" style="margin:6px 0 4px">Partono insieme alle tue missioni: il partner li compra con i cuori guadagnati.</p>
+      <p class="mu sm" style="margin:6px 0 4px">Partono insieme alle tue missioni: un amico li compra con i cuori guadagnati.</p>
       ${S.myRewards.map(r => `<div class="rw"><div class="rw-e">${esc(r.e)}</div><div class="rw-n">${esc(r.n)}</div><span class="rw-c">${r.c}♥</span><button class="hbtn" data-act="delRw" data-id="${esc(r.id)}" aria-label="Elimina premio">${ic('trash')}</button></div>`).join('')}
       <div class="addrw"><input id="rwE" class="in" maxlength="4" placeholder="🎁" aria-label="Emoji"><input id="rwN" class="in" maxlength="40" placeholder="Nuovo premio" aria-label="Nome premio"><input id="rwC" class="in" type="number" min="1" max="99" value="3" aria-label="Costo in cuori"><button class="btn sm" data-act="addRw" aria-label="Aggiungi premio">${ic('plus')}</button></div>`;
   },
@@ -645,12 +688,12 @@ const V = {
       <div class="lvcard"><div class="lv-n">LV ${L_.l}</div><div class="lv-m"><b>${L_.title}</b><div class="bar"><i style="width:${L_.into / L_.need * 100}%"></i></div><small>${L_.into}/${L_.need} XP al prossimo livello</small></div></div>
       <div class="stats">${st('Crediti', S.wallet.credits)}${st('Posti visitati', S.stats.placesDone || 0)}${st('Missioni compiute', rec.filter(m => m.status === 'completata').length)}${st('Missioni assegnate', S.stats.sent || sent.length)}${st('Cuori guadagnati', S.wallet.earned)}${st('Cuori donati', S.stats.heartsGiven)}</div>
       <div class="fld"><label class="k" for="pN">Il tuo nome</label><input id="pN" class="in" data-s="me.name" value="${esc(S.me.name)}" maxlength="24"></div>
-      <div class="fld"><label class="k" for="pP">Nome del partner</label><input id="pP" class="in" data-s="me.partner" value="${esc(S.me.partner)}" maxlength="24"></div>
       <div class="fld"><label class="tog"><input type="checkbox" data-s="settings.threeD" ${S.settings.threeD ? 'checked' : ''}> <span>Edifici 3D e visuale inclinata</span></label></div>
       <div class="fld"><label class="tog"><input type="checkbox" data-s="settings.poiLabels" ${S.settings.poiLabels ? 'checked' : ''}> <span>Nomi dei posti sulla mappa</span></label></div>
       <div class="fld"><label class="tog"><input type="checkbox" data-s="settings.sound" ${S.settings.sound ? 'checked' : ''}> <span>Effetti sonori</span></label></div>
+      <div class="fld"><label class="tog"><input type="checkbox" data-s="settings.demo" ${S.settings.demo ? 'checked' : ''}> <span>Modalità demo <small>(mostra un locale finto di esempio, «Caffè Neon»)</small></span></label></div>
       <div class="fld"><label class="k" for="pU">Indirizzo pubblico dell'app <span class="opt">per i link</span></label><input id="pU" class="in" data-s="settings.publicUrl" value="${esc(S.settings.publicUrl)}" placeholder="https://tuonome.github.io/missioni/" inputmode="url" autocomplete="off">
-        <p class="mu sm" style="margin-top:6px">${isLocalBase() ? '⚠️ Stai usando l\'app in locale: i link funzionano solo se metti qui l\'indirizzo dove è pubblicata. In alternativa usa «Copia codice» e il partner lo incolla qui sotto.' : 'I link condivisi aprono: ' + esc(baseUrl())}</p></div>
+        <p class="mu sm" style="margin-top:6px">${isLocalBase() ? '⚠️ Stai usando l\'app in locale: i link funzionano solo se metti qui l\'indirizzo dove è pubblicata. In alternativa usa «Copia codice» e un amico lo incolla qui sotto.' : 'I link condivisi aprono: ' + esc(baseUrl())}</p></div>
       <div class="fld"><label class="k" for="impT">Importa link o codice</label><textarea id="impT" class="in" rows="2" placeholder="Incolla qui un link o un codice ricevuto"></textarea><button class="btn ghost sm mt8" data-act="import">Importa</button></div>
       ${matchMedia('(display-mode: standalone)').matches ? '' : installEvt ? `<button class="btn" data-act="install">${ic('download')} Installa app</button>` : `<p class="mu sm">${isIOS() ? 'Per installarla: tasto Condividi di Safari → «Aggiungi alla schermata Home».' : 'Per installarla come app: apri la versione pubblicata in https e usa «Installa app» dal menu del browser.'}</p>`}
       <div class="two mt"><button class="btn ghost sm" data-act="export">Esporta dati</button><button class="btn ghost sm danger" data-act="reset">Azzera tutto</button></div>
@@ -687,7 +730,7 @@ function render() {
   body.dataset.view = view + (detailId || '');
   body.scrollTop = keep;
   $('#foot').innerHTML = F[view] ? F[view]() : '';
-  const navOn = view === 'detail' ? 'list' : view;
+  const navOn = view === 'detail' ? 'list' : view === 'here' ? 'group' : view;
   $('#nav').classList.toggle('n5', MP.MP.enabled);
   $('#nav').innerHTML = navItems().map(([v, l, i]) => `<button class="${navOn === v ? 'on' : ''} ${v === 'edit' ? 'plus' : ''}" data-act="go" data-v="${v}">${ic(i)}<span>${l}</span></button>`).join('');
   refreshMap();
@@ -696,6 +739,7 @@ function render() {
 function go(v) {
   if (v === 'edit' && !draft) draft = newDraft();
   view = v; placeSel = null;
+  if (v === 'here') startHerePoll(); else stopHerePoll();
   if (v !== 'detail') { detailId = null; sel = null; }
   if (!isDesk() && sheetI === 0) sheetI = 1;
   render();
@@ -720,7 +764,7 @@ let sheetI = 1;
 function snaps() {
   const H = innerHeight;
   const min = $('#handle').offsetHeight + $('#hdr').offsetHeight + $('#lvlbar').offsetHeight + $('#foot').offsetHeight + $('#nav').offsetHeight + 2;
-  return [min, Math.max(min + 60, Math.round(H * .42)), Math.round(H * .9)];
+  return [min, Math.max(min + 60, Math.round(H * .34)), Math.round(H * .9)];
 }
 function setSheet(i) {
   sheetI = Math.max(0, Math.min(2, i));
@@ -860,7 +904,7 @@ function payM(m) {
 function openShare(o) {
   const local = isLocalBase();
   modal(`<div class="k">${esc(o.kicker || 'Condividi')}</div><div class="h2">${esc(o.title)}</div>${o.intro ? `<p class="mu">${esc(o.intro)}</p>` : ''}
-    ${local ? `<div class="warn">${ic('alert')}<div>Stai usando l'app in locale: il link si apre solo se il partner ha l'app online. Imposta l'indirizzo pubblico nel <b>Profilo</b>, oppure manda il <b>codice</b>: il partner lo incolla in Profilo → Importa.</div></div>` : ''}
+    ${local ? `<div class="warn">${ic('alert')}<div>Stai usando l'app in locale: il link si apre solo se un amico ha l'app online. Imposta l'indirizzo pubblico nel <b>Profilo</b>, oppure manda il <b>codice</b>: un amico lo incolla in Profilo → Importa.</div></div>` : ''}
     <input class="in mono" readonly value="${esc(o.link)}" id="shLink" aria-label="Link">
     <div class="grid2">
       ${navigator.share ? `<button class="btn" id="shNative">${ic('share')} Condividi</button>` : ''}
@@ -878,7 +922,7 @@ function openShare(o) {
 async function shareMission(m) {
   const code = await pack(payM(m));
   getBackend().publishMission(m).catch?.(() => {});
-  openShare({kicker: 'Missione pronta', title: 'Manda a ' + (m.per || 'il partner'), intro: 'Chi apre il link vede la missione sulla sua mappa, con la distanza da dove si trova.',
+  openShare({kicker: 'Missione pronta', title: 'Manda a ' + (m.per || 'un amico'), intro: 'Chi apre il link vede la missione sulla sua mappa, con la distanza da dove si trova.',
     text: `🎯 Nuova missione da ${m.from || S.me.name}: «${m.name}» (+${'♥'.repeat(m.reward)})`, link: linkFor('m', code), code: 'm=' + code});
 }
 async function shareDraft() {
@@ -886,7 +930,7 @@ async function shareDraft() {
   const bad = d.objectives.findIndex(o => !o.goal.trim());
   if (bad >= 0) { d.cur = bad; render(); toast('Scrivi l\'obiettivo' + (d.objectives.length > 1 ? ' ' + (bad + 1) : ''), 'err'); const g = $('#fGoal'); if (g) g.focus(); return; }
   if (!S.me.name) { await onboarding(); if (!S.me.name) return; }
-  const m = {id: uid(), role: 'inviata', name: d.name.trim() || d.objectives[0].goal.trim(), per: d.per.trim() || S.me.partner || 'Partner', from: S.me.name, reward: d.reward,
+  const m = {id: uid(), role: 'inviata', name: d.name.trim() || d.objectives[0].goal.trim(), per: d.per.trim() || S.me.partner || 'Amico', from: S.me.name, reward: d.reward,
     objectives: d.objectives.map(o => ({goal: o.goal.trim(), details: o.details.trim(), type: o.type, pos: o.pos})), status: 'attiva', createdAt: Date.now()};
   S.missions.unshift(m); S.stats.sent = (S.stats.sent || 0) + 1;
   if (!S.me.partner && d.per.trim()) S.me.partner = d.per.trim();
@@ -896,7 +940,7 @@ async function shareDraft() {
   shareMission(m);
 }
 function shareResponse(m) {
-  openShare({kicker: 'Prova inviata', title: 'Avvisa ' + (m.from || 'il partner'), intro: 'Manda il link: vedrà la missione compiuta' + (m.proof ? ' con la tua foto' : '') + ' e l\'ora di completamento.',
+  openShare({kicker: 'Prova inviata', title: 'Avvisa ' + (m.from || 'un amico'), intro: 'Manda il link: vedrà la missione compiuta' + (m.proof ? ' con la tua foto' : '') + ' e l\'ora di completamento.',
     text: `✅ Missione compiuta: «${m.name}»`, link: linkFor('r', m.respCode), code: 'r=' + m.respCode});
 }
 
@@ -945,7 +989,7 @@ async function doComplete(m, photo, note) {
   S.wallet.earned += m.reward; S.wallet.xp += m.reward * XP_PER_HEART; S.wallet.credits += crd; S.wallet.creditsEarned += crd;
   S.completions.push({kind: 'missione', missionId: m.id, credits: crd, hearts: m.reward, at: m.completedAt});
   const after = lvl(S.wallet.xp);
-  const payload = {t: 'r', id: m.id, by: S.me.name || 'Il partner', at: m.completedAt, h: m.reward};
+  const payload = {t: 'r', id: m.id, by: S.me.name || 'Un amico', at: m.completedAt, h: m.reward};
   if (photo) payload.ph = photo;
   if (note) payload.nt = note;
   m.respCode = await pack(payload);
@@ -962,12 +1006,12 @@ async function buy(i) {
   if (!await ask(`Riscattare «${r.n}» per ${r.c} ♥?`, 'Riscatta')) return;
   S.wallet.spent += r.c;
   const rec = {id: uid(), n: r.n, c: r.c, e: r.e || '🎁', at: Date.now()};
-  rec.code = await pack({t: 'p', id: rec.id, by: S.me.name || 'Il partner', n: r.n, c: r.c, e: rec.e, at: rec.at});
+  rec.code = await pack({t: 'p', id: rec.id, by: S.me.name || 'Un amico', n: r.n, c: r.c, e: rec.e, at: rec.at});
   S.purchases.unshift(rec); save(); render(); SFX.coin();
   sharePurchase(rec);
 }
 function sharePurchase(p) {
-  openShare({kicker: 'Premio riscattato', title: p.e + ' ' + p.n, intro: 'Manda il buono al partner: lo vedrà nella sua app.', text: `🎁 Ho riscattato «${p.n}» (${p.c}♥)`, link: linkFor('p', p.code), code: 'p=' + p.code});
+  openShare({kicker: 'Premio riscattato', title: p.e + ' ' + p.n, intro: 'Manda il buono a un amico: lo vedrà nella sua app.', text: `🎁 Ho riscattato «${p.n}» (${p.c}♥)`, link: linkFor('p', p.code), code: 'p=' + p.code});
 }
 
 /* ================= LINK IN ARRIVO ================= */
@@ -976,7 +1020,7 @@ function recvMission(d) {
   let m = byId(id);
   if (m && m.role === 'inviata') { openMission(id); toast('È una tua missione: il link funziona!'); return; }
   if (!m) {
-    m = {id, role: 'ricevuta', name: str(d.n, 40) || 'Missione', per: str(d.p, 24), from: str(d.f, 24) || 'Partner', reward: clampR(d.r),
+    m = {id, role: 'ricevuta', name: str(d.n, 40) || 'Missione', per: str(d.p, 24), from: str(d.f, 24) || 'Amico', reward: clampR(d.r),
       createdAt: +d.c || Date.now(), receivedAt: Date.now(), status: 'attiva', done: [], isNew: true,
       objectives: (Array.isArray(d.o) ? d.o : []).slice(0, 12).map(o => ({goal: str(o.g, 60) || 'Obiettivo', details: str(o.d, 160), type: TYPE_KEYS.includes(o.y) ? o.y : 'amore',
         pos: validLL(o.a, o.b) ? {lat: +o.a, lng: +o.b, label: str(o.l, 90)} : null}))};
@@ -996,7 +1040,7 @@ function recvMission(d) {
   if (!S.me.name) setTimeout(onboarding, 3000);
 }
 async function recvReport(d) {
-  const m = byId(str(d.id, 40)), ph = validImg(d.ph) ? d.ph : '', by = str(d.by, 24) || 'Il partner', nt = str(d.nt, 120);
+  const m = byId(str(d.id, 40)), ph = validImg(d.ph) ? d.ph : '', by = str(d.by, 24) || 'Un amico', nt = str(d.nt, 120);
   if (!m || m.role !== 'inviata') {
     modal(`<div class="k">Rapporto</div><div class="h2">Missione compiuta</div><p class="mu">${esc(by)} ha completato una missione che non è salvata su questo dispositivo.</p>${ph ? `<img class="proof-img" src="${ph}" alt="Foto prova">` : ''}${nt ? `<p class="note">“${esc(nt)}”</p>` : ''}<p class="mu sm">${fmtDate(+d.at)}</p><button class="btn" data-act="modalClose">OK</button>`);
     return;
@@ -1010,7 +1054,7 @@ async function recvReport(d) {
   else await fx({kicker: by + ' ce l\'ha fatta', sub: `«${m.name}» · ${fmtDate(m.completedAt)}`, h: m.reward});
 }
 function recvRedeem(d) {
-  const id = str(d.id, 40), r = {id, by: str(d.by, 24) || 'Il partner', n: str(d.n, 40), c: Math.max(0, +d.c || 0), e: str(d.e, 4) || '🎁', at: +d.at || Date.now(), done: false};
+  const id = str(d.id, 40), r = {id, by: str(d.by, 24) || 'Un amico', n: str(d.n, 40), c: Math.max(0, +d.c || 0), e: str(d.e, 4) || '🎁', at: +d.at || Date.now(), done: false};
   if (!r.n) return toast('Buono non valido', 'err');
   if (!S.redeems.some(x => x.id === id)) { S.redeems.unshift(r); save(); }
   SFX.coin(); view = 'shop'; render();
@@ -1040,14 +1084,13 @@ function readHash() {
 function onboarding() {
   return new Promise(res => {
     modal(`<div class="k">Benvenuto in</div><div class="h1 pk" style="font-size:52px">Missioni</div>
-      <p class="mu">La tua città diventa un open world: missioni nei posti veri che ti danno crediti, e missioni da assegnare al partner che valgono cuori da spendere in premi.</p>
-      <div class="fld"><label class="k" for="obN">Come ti chiami?</label><input class="in" id="obN" maxlength="24" placeholder="Sammy" value="${esc(S.me.name)}"></div>
-      <div class="fld"><label class="k" for="obP">Nome del partner <span class="opt">opzionale</span></label><input class="in" id="obP" maxlength="24" placeholder="Jess" value="${esc(S.me.partner)}"></div>
+      <p class="mu">La tua città diventa un open world. Vai nei posti veri e completa missioni per guadagnare crediti. Nei locali aderenti fai check-in col QR al bancone: crediti pieni, offerte, quiz a squadre e sfide con chi è lì.</p>
+      <ul class="obl"><li>${ic('pin', 'sm')} Missioni nei posti intorno a te</li><li>${ic('users', 'sm')} Gruppi con amici e famiglia, quiz e classifiche</li><li>${ic('share', 'sm')} Missioni da mandare a chi vuoi, con premi</li></ul>
+      <div class="fld"><label class="k" for="obN">Come ti chiamano?</label><input class="in" id="obN" maxlength="24" placeholder="Il tuo nome o soprannome" value="${esc(S.me.name)}"></div>
       <button class="btn" id="obOk">Inizia</button>`, {onClose: res, locked: true});
     const ok = () => {
       const n = $('#obN').value.trim(); if (!n) { $('#obN').focus(); return; }
-      S.me.name = n; S.me.partner = $('#obP').value.trim() || S.me.partner;
-      if (draft && !draft.per) draft.per = S.me.partner;
+      S.me.name = n;
       save(); closeModal(); render(); SFX.unlock();
     };
     $('#obOk').onclick = ok;
@@ -1151,6 +1194,7 @@ document.addEventListener('change', e => {
   if (path === 'settings.threeD') apply3D(t.checked);
   if (path === 'settings.poiLabels' && mapReady) setPlaceLabels(map, t.checked);
   if (path === 'settings.sound' && t.checked) SFX.blip();
+  if (path === 'settings.demo') { if (!t.checked) S.placeMissions = S.placeMissions.filter(pm => !pm.demo); save(); loadSponsored(); refreshMap(); }
   renderHdr();
   if (path === 'settings.publicUrl') render();
 });
@@ -1200,7 +1244,7 @@ else {
 // Multigiocatore: si accende solo se js/config.js ha supabaseUrl + anonKey
 const mpCtx = {
   map: () => map, userPos: () => (gpsTest ? null : userPos), toast, banner, fx, modal, closeModal, ask, prompt: promptText, openShare, SFX,
-  render, renderHUD: () => renderHdr(), myName: () => S.me.name, go, focusOn, visiblePlaces, baseUrl,
+  render, renderHUD: () => renderHdr(), myName: () => S.me.name, go, focusOn, visiblePlaces, baseUrl, view: () => view,
   selectedPlace: () => placeSel ? (placeSel.place || (placeSel.pm && {id: placeSel.pm.placeId, name: placeSel.pm.name, cat: placeSel.pm.cat, lat: placeSel.pm.lat, lng: placeSel.pm.lng})) : null,
   refreshCard: () => { if (placeSel && view !== 'edit') refreshMap(); },
   renderIfView: vs => {
@@ -1209,6 +1253,8 @@ const mpCtx = {
     if (vs.includes(view)) render();
   }
 };
+// modalità demo spenta: niente missioni sul locale finto
+if (!S.settings.demo) S.placeMissions = S.placeMissions.filter(pm => !pm.demo);
 MP.initMP(mpCtx).then(on => { if (on) { render(); if (location.hash === '' && MP.MP.pendingJoin) go('group'); } });
 // API di debug per i test automatici (nessun effetto in uso normale)
-window.__missioni = {S, get map() { return map; }, get ready() { return mapReady; }, refreshContracts, completePlace, selectPlace, selectPlaceMission, fx, visiblePlaces, render, go, MP: MP.MP, mpRefresh: MP.refresh, get userPos() { return userPos; }};
+window.__missioni = {S, get map() { return map; }, get ready() { return mapReady; }, refreshContracts, completePlace, selectPlace, selectPlaceMission, fx, visiblePlaces, render, go, MP: MP.MP, mpRefresh: MP.refresh, get userPos() { return userPos; }, get view() { return view; }, hereRefresh: () => refreshHere(true), loadSponsored, get sponsored() { return sponsoredList; }};

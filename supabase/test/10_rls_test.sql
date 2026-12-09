@@ -107,13 +107,13 @@ select t.expect_error($$select public.award_credits('omt:caffe-gambrinus', 44.03
 select public.update_location(44.03447, 10.14070) \g /dev/null
 select public.checkin(:PL, 'Caffè Gambrinus', 'caffe', 44.0344, 10.14078, 44.03447, 10.14070) \g /dev/null
 select (public.award_credits(:PL, 44.03447, 10.14070)) as aw \gset
-select t.ok((:'aw'::jsonb->>'mult_group')::int = 2 and (:'aw'::jsonb->>'credits')::int = 60, 'Giulia con Mattia nel caffè: ×2 (30 → 60 crediti)');
+select t.ok((:'aw'::jsonb->>'mult_group')::int = 2 and (:'aw'::jsonb->>'credits')::int = 30, 'Giulia con Mattia nel caffè, solo GPS: 30 × ½ × 2 gruppo = 30 crediti');
 select t.ok((select role = 'marito' and is_group from public.who_is_here() where nickname = 'Mattia'), 'Giulia vede Mattia nel posto come "marito"');
 select t.expect_error($$select public.award_credits('omt:altro-posto', 44.03447, 10.14070)$$, 'check-in');
 select t.expect_error($$select public.award_credits('omt:caffe-gambrinus', 44.0500, 10.1600)$$, 'Troppo lontano');
 :as_S
 select t.ok((public.award_credits(:PL, 44.03442, 10.14080)->>'mult_group')::int = 1, 'Luca (estraneo) non prende il bonus del gruppo Ricci');
-select t.ok((select credits from public.profiles where id = auth.uid()) = 30, 'Crediti di Luca aggiornati dal server: 30');
+select t.ok((select credits from public.profiles where id = auth.uid()) = 15, 'Crediti di Luca aggiornati dal server: 15 (solo GPS = metà)');
 
 \echo '--- 4. modalità Fantasma ---'
 :as_G

@@ -2,6 +2,7 @@
 // Implementa la stessa interfaccia di localBackend (store.js) + le API di rete usate da mp.js.
 // Lo schema del database è in supabase/schema.sql.
 import {localBackend} from './store.js';
+export {loadLib};
 
 let loading = null;
 function loadLib() {
@@ -33,14 +34,7 @@ export async function createSupabaseBackend(cfg) {
     saveState: S => localBackend.saveState(S),
     async publishMission() { return null; },
     async recordCompletion() { return true; },                       // i crediti dei posti passano da awardCredits()
-    async listSponsored(bbox) {
-      try {
-        let q = sb.from('sponsored_places').select('place_id,name,cat,lat,lng,multiplier,offer,demo');
-        if (bbox) q = q.gte('lng', bbox[0]).lte('lng', bbox[2]).gte('lat', bbox[1]).lte('lat', bbox[3]);
-        const rows = unwrap(await q);
-        return rows.map(r => ({id: r.place_id, name: r.name, cat: r.cat, lat: r.lat, lng: r.lng, mult: +r.multiplier, offer: r.offer, demo: r.demo}));
-      } catch (e) { return localBackend.listSponsored(bbox); }
-    },
+    async listSponsored(bbox) { return localBackend.listSponsored(bbox); },     // locali veri: rest.js listVenues()
     async updatePresence(p) { return api.pushLocation(p.lat, p.lng, p.accuracy, p.heading); },
     subscribePlayers(_bbox, cb) { return api.subscribe(cb); },
 
@@ -82,6 +76,43 @@ export async function createSupabaseBackend(cfg) {
     async createMission(m) { return unwrap(await sb.from('missions').insert(m).select().single()); },
     async closeMission(id) { return unwrap(await sb.from('missions').update({status: 'chiusa'}).eq('id', id)); },
     async completeMission(id, lat, lng) { return unwrap(await sb.rpc('complete_group_mission', {p_mission: id, p_lat: lat, p_lng: lng})); },
+
+    // ---- novità v2.5 (migrazioni 003-005): se non sono applicate le chiamate falliscono e la UI le nasconde ----
+    rpc: async (fn, args) => unwrap(await sb.rpc(fn, args || {})),
+    qrCheckin: (t, lat, lng) => api.rpc('qr_checkin', {p_token: t, p_lat: lat, p_lng: lng}),
+    claimOffer: (id, lat, lng) => api.rpc('claim_offer', {p_offer: id, p_lat: lat, p_lng: lng}),
+    blockUser: (u, h) => api.rpc('block_user', {p_user: u || null, p_handle: h || null}),
+    unblockUser: u => api.rpc('unblock_user', {p_user: u}),
+    myBlocks: () => api.rpc('my_blocks'),
+    report: (u, h, context, reason, details) => api.rpc('report_user', {p_user: u || null, p_handle: h || null, p_context: context, p_reason: reason, p_details: details || null}),
+    confirmAdult: on => api.rpc('confirm_adult', {p_confirm: !!on}),
+    setOpen: (on, bio, tags) => api.rpc('set_open_mode', {p_on: !!on, p_bio: bio || null, p_tags: tags || []}),
+    myOpen: () => api.rpc('my_open'),
+    openPeople: () => api.rpc('open_people_here'),
+    sendPoke: (h, kind) => api.rpc('send_poke', {p_handle: h, p_kind: kind}),
+    myPokes: () => api.rpc('my_pokes'),
+    answerPoke: (id, ok) => api.rpc('answer_poke', {p_id: id, p_accept: !!ok}),
+    quizCreate: mode => api.rpc('quiz_create', {p_mode: mode}),
+    quizJoin: (id, team) => api.rpc('quiz_join', {p_session: id, p_team: team || null}),
+    quizAnswer: (id, idx, c) => api.rpc('quiz_answer', {p_session: id, p_idx: idx, p_choice: c}),
+    quizState: id => api.rpc('quiz_state', {p_session: id}),
+    quizActive: () => api.rpc('quiz_active'),
+    quizClaim: id => api.rpc('quiz_claim', {p_session: id}),
+    king: place => api.rpc('place_king', {p_place: place}),
+    // canale "broadcast" per il quiz: avvisa gli altri di ricaricare lo stato subito (se il realtime non va, c'è il polling)
+    quizChannel(id, onPing) {
+      let ch = null, ok = false;
+      try {
+        ch = sb.channel('quiz:' + id, {config: {broadcast: {self: false}}});
+        ch.on('broadcast', {event: 'ping'}, () => onPing());
+        ch.subscribe(st => { ok = st === 'SUBSCRIBED'; });
+      } catch (_) { ch = null; }
+      return {
+        get live() { return ok; },
+        ping() { if (ch && ok) ch.send({type: 'broadcast', event: 'ping', payload: {}}).catch?.(() => {}); },
+        close() { if (ch) { try { sb.removeChannel(ch); } catch (_) {} ch = null; } }
+      };
+    },
 
     // ---- realtime: cambi su posizioni/presenze/missioni (le RLS filtrano cosa arriva) ----
     subscribe(cb) {

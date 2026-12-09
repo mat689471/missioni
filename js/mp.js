@@ -4,6 +4,8 @@ import {CONFIG} from './config.js';
 import {useBackend} from './store.js';
 import {ic, COIN, cr} from './icons.js';
 import {CATS, distM} from './places.js';
+import {hasCloud, features} from './rest.js';
+import {handleLive, safetyBtn, blocksSection, refreshHere, resetHere, stopHerePoll, notReady} from './live.js';
 
 export const ROLES = [['amico', 'Amico'], ['amica', 'Amica'], ['fidanzata', 'Fidanzata'], ['fidanzato', 'Fidanzato'], ['moglie', 'Moglie'], ['marito', 'Marito'],
   ['padre', 'Padre'], ['madre', 'Madre'], ['fratello', 'Fratello'], ['sorella', 'Sorella'], ['figlio', 'Figlio'], ['figlia', 'Figlia'], ['altro', 'Altro…']];
@@ -11,10 +13,10 @@ const ROLE_LABEL = Object.fromEntries(ROLES);
 export const AVATARS = ['🦊', '🐺', '🐻', '🐼', '🦁', '🐯', '🐸', '🐙', '🦄', '🐲', '👻', '🤖', '👽', '🌸', '🔥', '⚡', '🌙', '⭐', '🍀', '🍕', '☕', '🎮', '🎧', '🛵', '⚽', '🎯', '💎', '🦋'];
 const SEND_MIN_MS = 12000, SEND_MOVE_M = 25, ONLINE_MS = 2 * 60e3, DWELL_MS = 90e3, ENTER_M = 50, LEAVE_M = 120;
 
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const hue = id => { let h = 0; for (const ch of String(id)) h = (h * 31 + ch.charCodeAt(0)) % 360; return h; };
 const roleText = m => m.role ? (m.role === 'altro' ? (m.custom_label || 'Altro') : ROLE_LABEL[m.role]) : '';
-function ago(t) {
+export function ago(t) {
   if (!t) return '';
   const s = (Date.now() - new Date(t).getTime()) / 1000;
   if (s < 90) return 'ora';
@@ -22,44 +24,69 @@ function ago(t) {
   if (s < 86400) return `${Math.round(s / 3600)} h fa`;
   return new Date(t).toLocaleDateString('it-IT', {day: 'numeric', month: 'short'});
 }
-const avatarHTML = (av, id, cls = '') => `<span class="mav ${cls}" style="--h:${hue(id || av)}">${esc(av || '🙂')}</span>`;
+export const avatarHTML = (av, id, cls = '') => `<span class="mav ${cls}" style="--h:${hue(id || av)}">${esc(av || '🙂')}</span>`;
 
 export const MP = {
   enabled: false, be: null, session: null, uid: null, profile: null, needProfile: false,
   groups: [], missions: [], doneMissions: new Set(), here: [], herePlace: null, hereInfo: null,
-  sentEmail: '', busy: false, live: 'off', pendingJoin: null, err: ''
+  sentEmail: '', busy: false, live: 'off', pendingJoin: null, err: '',
+  feat: {}, hereVerified: false, pendingQR: null, connecting: false, connErr: ''
 };
+export const ctx = () => C;
 let C = null;                         // contesto passato da app.js
 const friendMarkers = new Map();
 let lastSent = null, dwell = null, pollT = null, refreshT = null, unsub = null;
 
 /* ================= AVVIO ================= */
-export async function initMP(ctx) {
-  C = ctx;
+export async function initMP(c) {
+  C = c;
   const m = location.hash.match(/[#&]g=([A-Za-z0-9]{6})/);
   if (m) { MP.pendingJoin = m[1].toUpperCase(); try { localStorage.setItem('missioni.pj', MP.pendingJoin); history.replaceState(null, '', location.href.split('#')[0]); } catch (_) {} }
   else { try { MP.pendingJoin = localStorage.getItem('missioni.pj') || null; } catch (_) {} } // sopravvive al link di accesso via email
-  const cfg = window.__MISSIONI_CONFIG__ || CONFIG;
-  if (!cfg || !cfg.supabaseUrl || !cfg.anonKey) {                  // modalità locale
-    if (MP.pendingJoin) C.toast('Il gioco di gruppo non è ancora attivo su questa versione', 'err');
+  // QR del locale: /missioni/?v=<token>
+  try {
+    const u = new URL(location.href), t = u.searchParams.get('v');
+    if (t && /^[a-f0-9]{16,40}$/i.test(t)) {
+      MP.pendingQR = t.toLowerCase(); localStorage.setItem('missioni.qr', JSON.stringify({t: MP.pendingQR, at: Date.now()}));
+      u.searchParams.delete('v'); history.replaceState(null, '', u.pathname + (u.search || '') + u.hash);
+    } else {
+      const q = JSON.parse(localStorage.getItem('missioni.qr') || 'null');
+      if (q && Date.now() - q.at < 30 * 60e3) MP.pendingQR = q.t; else localStorage.removeItem('missioni.qr');
+    }
+  } catch (_) {}
+  if (!hasCloud()) {                                               // modalità locale
+    if (MP.pendingJoin || MP.pendingQR) C.toast('Il gioco online non è attivo su questa versione', 'err');
     return false;
   }
-  try {
+  MP.enabled = true;
+  features().then(f => { MP.feat = f || {}; C.render(); });
+  // supabase-js (≈190 KB) si carica solo se serve: account già aperto, invito, QR, ritorno dal link email
+  let hasAuth = false; try { hasAuth = !!localStorage.getItem('missioni.auth'); } catch (_) {}
+  const fromLink = /access_token=|refresh_token=|error_description=/.test(location.hash) || /[?&]code=/.test(location.search);
+  if (hasAuth || fromLink || MP.pendingJoin || MP.pendingQR) await connect();
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && MP.be) { heartbeat(false); refreshAll(); } });
+  return true;
+}
+let connP = null;
+export function connect() {
+  if (connP) return connP;
+  MP.connecting = true; MP.connErr = '';
+  connP = (async () => {
+    const cfg = window.__MISSIONI_CONFIG__ || CONFIG;
     const {createSupabaseBackend} = await import('./supabase.js');
     MP.be = await createSupabaseBackend(cfg);
-  } catch (e) { console.warn('[mp] backend non disponibile', e); return false; }
-  MP.enabled = true;
-  useBackend(MP.be);
-  MP.be.onAuth((ev, session) => { if (ev === 'SIGNED_IN' || ev === 'SIGNED_OUT' || ev === 'TOKEN_REFRESHED' || ev === 'INITIAL_SESSION') setSession(session); });
-  try { await setSession(await MP.be.session()); } catch (e) { console.warn('[mp]', e); }
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { heartbeat(false); refreshAll(); } });
-  return true;
+    useBackend(MP.be);
+    MP.be.onAuth((ev, session) => { if (ev === 'SIGNED_IN' || ev === 'SIGNED_OUT' || ev === 'TOKEN_REFRESHED' || ev === 'INITIAL_SESSION') setSession(session); });
+    try { await setSession(await MP.be.session()); } catch (e) { console.warn('[mp]', e); }
+  })().catch(e => { console.warn('[mp] backend non disponibile', e); MP.connErr = 'Connessione al gioco online non riuscita: riprova.'; connP = null; })
+    .finally(() => { MP.connecting = false; C.render(); });
+  return connP;
 }
 async function setSession(session) {
   const uid = session && session.user ? session.user.id : null;
   if (uid === MP.uid && MP.profile) return;
   MP.session = session; MP.uid = uid;
-  if (!uid) { MP.profile = null; MP.groups = []; clearFriends(); stopLive(); C.render(); return; }
+  if (!uid) { MP.profile = null; MP.groups = []; clearFriends(); stopLive(); C.render(); if (MP.pendingQR && !MP.qrAsked) { MP.qrAsked = true; C.go('group'); } return; }
   try { MP.profile = await MP.be.myProfile(uid); } catch (e) { MP.profile = null; }
   MP.needProfile = !MP.profile;
   if (MP.profile) await afterProfile();
@@ -73,7 +100,34 @@ async function afterProfile() {
   heartbeat(true);
   await refreshAll();
   startLive();
+  if (MP.pendingQR) qrCheckin();
 }
+/* ================= CHECK-IN COL QR ================= */
+const waitPos = ms => new Promise(res => { const t0 = Date.now(); (function w() { const p = C.userPos(); if (p || Date.now() - t0 > ms) return res(p); setTimeout(w, 400); })(); });
+export async function qrCheckin() {
+  if (!MP.pendingQR || !loggedIn() || MP.qrBusy) return;
+  MP.qrBusy = true;
+  try {
+    const pos = C.userPos() || (C.toast('Check-in col QR: attendo il GPS…'), await waitPos(25000));
+    if (!pos) { C.toast('Serve il GPS per il check-in col QR: attivalo e riprova', 'err'); MP.qrFail = 'gps'; C.render(); return; }
+    let r;
+    try { r = await MP.be.qrCheckin(MP.pendingQR, pos[0], pos[1]); }
+    catch (e) {
+      if (notReady(e)) { clearQR(); C.toast('Il check-in col QR non è ancora attivo: entra dal posto sulla mappa', 'err'); return; }
+      if (/non valido|non attivo|scaduto/i.test(e.message)) clearQR();
+      MP.qrFail = e.message; C.toast(e.message, 'err'); C.render(); return;
+    }
+    clearQR();
+    MP.herePlace = {id: r.place_id, name: r.name, lat: r.lat, lng: r.lng, cat: r.cat, venueId: r.venue_id, verified: true};
+    MP.hereVerified = true; resetHere();
+    if (r.total != null) { MP.profile.credits = r.total; MP.profile.xp = r.xp; }
+    try { MP.here = await MP.be.whoIsHere(); } catch (_) {}
+    C.go('here'); C.focusOn({lat: r.lat, lng: r.lng}, 17);
+    await C.fx({kicker: 'Check-in col QR', t1: 'Sei', t2: 'Dentro', sub: r.name + (r.cooldown ? ' · crediti già presi oggi qui' : r.capped ? ' · limite crediti di oggi raggiunto' : r.mult_group > 1 ? ' · col gruppo ×2' : ''), credits: r.credits});
+    C.renderHUD(); scheduleRefresh(300);
+  } finally { MP.qrBusy = false; }
+}
+function clearQR() { MP.pendingQR = null; MP.qrFail = ''; try { localStorage.removeItem('missioni.qr'); } catch (_) {} }
 // manda la posizione attuale anche da fermi (ogni ~60 s) così "online" e la presenza nel posto restano vivi
 function heartbeat(force) {
   const pos = C.userPos();
@@ -91,10 +145,11 @@ async function refreshAll() {
     const me = allMembers().find(m => m.user_id === MP.uid);
     if (me && me.place_id) { if (!MP.herePlace || MP.herePlace.id !== me.place_id) MP.herePlace = {id: me.place_id, name: me.place_name}; }
     else if (me && !me.place_id) MP.herePlace = null;
-    if (MP.herePlace) MP.here = await MP.be.whoIsHere(); else MP.here = [];
+    if (MP.herePlace) MP.here = await MP.be.whoIsHere(); else { MP.here = []; resetHere(); }
+    const meHere = MP.here.find(h => h.is_me); MP.hereVerified = !!(meHere && meHere.verified);
     MP.err = '';
   } catch (e) { MP.err = e.message; console.warn('[mp] refresh', e); }
-  drawFriends(); C.refreshCard(); C.renderIfView(['group', 'list']); C.renderHUD();
+  drawFriends(); C.refreshCard(); C.renderIfView(['group', 'list', 'here']); C.renderHUD();
 }
 const scheduleRefresh = (ms = 700) => { clearTimeout(refreshT); refreshT = setTimeout(refreshAll, ms); };
 function startLive() {
@@ -122,12 +177,12 @@ export function onPos(lat, lng, acc, heading, beat) {
   if (!MP.profile.ghost && (!lastSent || (beat && now - lastSent.t > 55000) || (now - lastSent.t >= SEND_MIN_MS && moved >= 5) || (moved >= SEND_MOVE_M && now - lastSent.t >= 4000))) {
     lastSent = {t: now, lat, lng};
     MP.be.pushLocation(lat, lng, acc || null, Number.isFinite(heading) ? heading : null)
-      .then(r => { if (r && r.presence === false && MP.herePlace) { MP.herePlace = null; MP.here = []; C.toast('Sei uscito dal posto'); C.refreshCard(); } })
+      .then(r => { if (r && r.presence === false && MP.herePlace) { MP.herePlace = null; MP.here = []; MP.hereVerified = false; resetHere(); C.toast('Sei uscito dal posto'); C.refreshCard(); C.renderIfView(['here']); } })
       .catch(e => console.warn('[mp] posizione', e.message));
   }
   // uscita dal posto
   if (MP.herePlace && MP.herePlace.lat != null && distM([lat, lng], [MP.herePlace.lat, MP.herePlace.lng]) > (MP.herePlace.manual ? 250 : LEAVE_M)) {
-    MP.herePlace = null; MP.here = []; MP.be.checkout().catch(() => {}); C.refreshCard();
+    MP.herePlace = null; MP.here = []; MP.hereVerified = false; resetHere(); MP.be.checkout().catch(() => {}); C.refreshCard(); C.renderIfView(['here']);
   }
   // ingresso automatico: fermo da ~90 s entro 50 m da un posto
   if (!dwell || distM([dwell.lat, dwell.lng], [lat, lng]) > 30) dwell = {t: now, lat, lng};
@@ -144,8 +199,10 @@ export async function checkin(pl, manual, quiet) {
   MP.busy = true;
   try {
     const r = await MP.be.checkin(pl, pos[0], pos[1], manual);
+    if (!MP.herePlace || MP.herePlace.id !== pl.id) resetHere();
     MP.herePlace = {id: pl.id, name: pl.name, lat: pl.lat, lng: pl.lng, cat: pl.cat, manual: !!manual};
     MP.here = await MP.be.whoIsHere();
+    const meHere = MP.here.find(h => h.is_me); MP.hereVerified = !!(meHere && meHere.verified);
     if (!quiet || r.here > 1) C.toast(r.here > 1 ? `Sei dentro ${pl.name}: ${r.here - 1} ${r.here - 1 === 1 ? 'altro giocatore' : 'altri giocatori'} qui` : `Sei dentro ${pl.name}`);
     C.SFX.blip();
     scheduleRefresh(300);
@@ -170,7 +227,7 @@ export const xp = () => loggedIn() ? MP.profile.xp : null;
 // Sezione "Chi c'è ora" nella card di un posto
 export function placeSection(pl) {
   if (!MP.enabled) return '';
-  if (!loggedIn()) return `<div class="whohere"><div class="wh-h">${ic('users', 'sm')} Chi c'è ora</div><p class="mu sm">Accedi (scheda Gruppo) per vedere amici e giocatori qui dentro.</p></div>`;
+  if (!loggedIn()) return `<div class="whohere"><div class="wh-h">${ic('users', 'sm')} Chi c'è ora</div><p class="mu sm">Accedi (scheda Gruppo) per vedere amici e giocatori qui dentro${pl.venue ? ', fare il check-in col QR e giocare ai quiz del locale' : ''}.</p></div>`;
   const inside = MP.herePlace && MP.herePlace.id === pl.id;
   const peers = peersAt(pl.id);
   if (!inside) {
@@ -184,10 +241,11 @@ export function placeSection(pl) {
   return `<div class="whohere in"><div class="wh-h">${ic('users', 'sm')} Chi c'è ora <span class="live-dot"></span><span class="wh-c">${others.length ? `${others.length + 1} giocatori qui ora` : 'solo tu, per ora'}</span></div>
     ${bonus}
     <div class="wh-list">
-      ${grp.map(h => `<div class="wh-row">${avatarHTML(h.avatar, h.user_id)}<b>${esc(h.nickname)}</b>${h.role ? `<span class="rbadge">${esc(h.role === 'altro' ? h.custom_label || 'Altro' : ROLE_LABEL[h.role])}</span>` : '<span class="rbadge g">Gruppo</span>'}<small>${ago(h.since)}</small></div>`).join('')}
-      ${str.map(h => `<div class="wh-row wst">${avatarHTML(h.avatar, h.nickname)}<b>${esc(h.nickname)}</b><span class="rbadge s">Giocatore</span></div>`).join('')}
+      ${grp.map(h => `<div class="wh-row">${avatarHTML(h.avatar, h.user_id)}<b>${esc(h.nickname)}</b>${h.role ? `<span class="rbadge">${esc(h.role === 'altro' ? h.custom_label || 'Altro' : ROLE_LABEL[h.role])}</span>` : '<span class="rbadge g">Gruppo</span>'}<small>${ago(h.since)}</small>${safetyBtn({uid: h.user_id, handle: h.handle, nick: h.nickname, c: 'presenza'})}</div>`).join('')}
+      ${str.map(h => `<div class="wh-row wst">${avatarHTML(h.avatar, h.handle || h.nickname)}<b>${esc(h.nickname)}</b><span class="rbadge s">Giocatore</span>${h.open ? '<span class="rbadge o">🤝</span>' : ''}${safetyBtn({handle: h.handle, nick: h.nickname, c: 'presenza'})}</div>`).join('')}
     </div>
-    <button class="btn txt sm" data-act="mp:checkout">Esci dal posto</button></div>`;
+    <div class="two"><button class="btn sm" data-act="go" data-v="here">${ic('users', 'sm')} Giochi e persone qui</button><button class="btn txt sm" data-act="mp:checkout">Esci dal posto</button></div>
+    ${MP.hereVerified ? '' : `<p class="mu sm wh-note">Check-in solo GPS: crediti a metà.${pl.venue ? ' Inquadra il QR al bancone per i crediti pieni.' : ''}</p>`}</div>`;
 }
 export function pmBonus(pm) {
   if (!loggedIn()) return '';
@@ -227,8 +285,14 @@ function drawFriends() {
 /* ================= SCHEDA GRUPPO ================= */
 export function viewGroup() {
   if (!MP.enabled) return '';
+  if (!MP.be) {
+    if (!MP.connecting && !MP.connErr) connect();
+    return `<div class="k">Gruppo</div><div class="h1">Gioca con gli amici</div>
+      ${MP.connErr ? `<div class="warn">${ic('alert')}<div>${esc(MP.connErr)}</div></div><button class="btn" data-act="mp:connect">Riprova</button>` : '<p class="mu">Collegamento al gioco online…</p>'}`;
+  }
   if (!MP.uid) return `<div class="k">Gruppo</div><div class="h1">Gioca con gli amici</div>
-    <p class="mu">Accedi per creare un gruppo (famiglia, fidanzata, amici), vedervi sulla mappa e sapere chi c'è nei posti.</p>
+    ${MP.pendingQR ? `<div class="okbox">${ic('pin')} <div>Hai inquadrato il QR di un locale. Accedi (anche senza email) e il check-in parte da solo.</div></div>` : ''}
+    <p class="mu">Accedi per creare un gruppo (famiglia, amici, squadra), vedervi sulla mappa, sapere chi c'è nei posti e giocare ai quiz nei locali.</p>
     ${MP.sentEmail ? `<div class="okbox">${ic('mail')} <div>Link inviato a <b>${esc(MP.sentEmail)}</b>. Aprilo da questo telefono per entrare.</div></div>` : ''}
     <div class="fld"><label class="k" for="mpEmail">Email</label><input id="mpEmail" class="in" type="email" inputmode="email" autocomplete="email" placeholder="nome@esempio.it"></div>
     <button class="btn" data-act="mp:email">${ic('mail')} Mandami il link di accesso</button>
@@ -236,7 +300,8 @@ export function viewGroup() {
     <button class="btn txt mt8" data-act="mp:anon">Gioca subito senza email</button>
     <p class="mu sm mt">Niente password: ricevi un link via email. «Senza email» crea un account solo su questo telefono (se cancelli i dati del browser lo perdi). La posizione si condivide solo col tuo gruppo e solo con l'app aperta. <a class="lnk" href="privacy.html" target="_blank" rel="noopener">Informativa privacy</a></p>`;
   if (MP.needProfile || !MP.profile) {
-    const av = MP.draftAvatar || AVATARS[0];
+    if (!MP.draftAvatar) MP.draftAvatar = AVATARS[Math.floor(Math.random() * AVATARS.length)];
+    const av = MP.draftAvatar;
     if (MP.draftNick == null) MP.draftNick = (C.myName && C.myName()) || '';
     return `<div class="k">Profilo giocatore</div><div class="h1">Chi sei in gioco?</div>
       <div class="fld"><label class="k" for="mpNick">Nickname</label><input id="mpNick" class="in" maxlength="24" placeholder="es. Mattia" value="${esc(MP.draftNick || '')}"></div>
@@ -264,8 +329,11 @@ export function viewGroup() {
     <label class="tog ghostt"><input type="checkbox" data-mp="ghost" ${p.ghost ? 'checked' : ''}> <span>${ic('ghost', 'sm')} Modalità Fantasma <small>(nessuno vede dove sei né in quale posto)</small></span></label>
     ${MP.herePlace ? `<div class="okbox">${ic('pin')} <div>Sei dentro <b>${esc(MP.herePlace.name || 'un posto')}</b>${MP.here.length > 1 ? ` con altri ${MP.here.length - 1}` : ''}</div></div>` : ''}
     ${MP.err ? `<div class="warn">${ic('alert')}<div>${esc(MP.err)}</div></div>` : ''}
-    ${groups || '<p class="mu">Non sei ancora in un gruppo. Creane uno e invita famiglia e amici, oppure entra con un codice.</p>'}
+    ${MP.pendingQR && MP.qrFail ? `<div class="warn">${ic('alert')}<div>Check-in col QR non riuscito: ${esc(MP.qrFail === 'gps' ? 'serve il GPS' : MP.qrFail)}</div></div><button class="btn sm" data-act="mp:qrRetry">Riprova il check-in</button>` : ''}
+    ${MP.profile.banned ? `<div class="warn">${ic('alert')}<div>Account sospeso dopo una segnalazione: non puoi usare le funzioni social.</div></div>` : ''}
+    ${groups || '<p class="mu">Non sei ancora in un gruppo. Creane uno e invita amici o famiglia, oppure entra con un codice.</p>'}
     <div class="two mt"><button class="btn sm" data-act="mp:create">${ic('plus')} Crea gruppo</button><button class="btn ghost sm" data-act="mp:join">Entra con codice</button></div>
+    ${blocksSection()}
     <button class="btn txt sm mt" data-act="mp:logout">Esci dall'account</button>
     <button class="btn txt sm danger" data-act="mp:delacc">Elimina il mio account e i miei dati</button>
     <p class="mu sm"><a class="lnk" href="privacy.html" target="_blank" rel="noopener">Informativa privacy</a></p>`;
@@ -280,7 +348,7 @@ function memberCard(m) {
     ${me ? '' : `<div class="mc2-r"><select class="in rsel" data-mp="role" data-uid="${m.user_id}" aria-label="Chi è per te">
         <option value="">Chi è per te?</option>${ROLES.map(([k, l]) => `<option value="${k}" ${m.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
         ${m.role === 'altro' ? `<input class="in rcust" data-mp="custom" data-uid="${m.user_id}" maxlength="24" placeholder="es. cugino" value="${esc(m.custom_label || '')}">` : ''}
-        ${m.lat != null ? `<button class="lnk" data-act="mp:show" data-uid="${m.user_id}">mappa</button>` : ''}</div>`}
+        ${m.lat != null ? `<button class="lnk" data-act="mp:show" data-uid="${m.user_id}">mappa</button>` : ''}${safetyBtn({uid: m.user_id, nick: m.nickname, c: 'gruppo'})}</div>`}
   </div>`;
 }
 function missionRow(m) {
@@ -294,7 +362,11 @@ function missionRow(m) {
 /* ================= AZIONI ================= */
 export async function handle(a, el) {
   const id = el.dataset.id;
+  if (a === 'mp:connect') { MP.connErr = ''; connect(); C.render(); return true; }
+  if (!MP.be) { await connect(); if (!MP.be) return true; }
+  if (await handleLive(a, el)) return true;
   switch (a) {
+    case 'mp:qrRetry': MP.qrFail = ''; qrCheckin(); return true;
     case 'mp:email': {
       const v = (document.querySelector('#mpEmail') || {}).value || '';
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.trim())) { C.toast('Email non valida', 'err'); return true; }
@@ -345,7 +417,7 @@ export async function handle(a, el) {
     case 'mp:leave': if (await C.ask('Uscire dal gruppo?', 'Esci', true)) { try { await MP.be.leaveGroup(id); await refreshAll(); } catch (e) { C.toast(e.message, 'err'); } } return true;
     case 'mp:show': { const m = allMembers().find(x => x.user_id === el.dataset.uid); if (m && m.lat != null) C.focusOn({lat: m.lat, lng: m.lng}, 17); return true; }
     case 'mp:checkin': { const pl = C.selectedPlace(); if (pl) { const d = C.userPos() ? distM(C.userPos(), [pl.lat, pl.lng]) : null; await checkin(pl, d == null || d > ENTER_M, false); } return true; }
-    case 'mp:checkout': MP.herePlace = null; MP.here = []; try { await MP.be.checkout(); } catch (_) {} C.refreshCard(); scheduleRefresh(200); return true;
+    case 'mp:checkout': MP.herePlace = null; MP.here = []; MP.hereVerified = false; resetHere(); stopHerePoll(); try { await MP.be.checkout(); } catch (_) {} C.refreshCard(); scheduleRefresh(200); return true;
     case 'mp:newMission': return newMission(id), true;
     case 'mp:doMission': {
       const m = MP.missions.find(x => x.id === id); if (!m) return true;

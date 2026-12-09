@@ -1,8 +1,9 @@
 // Service worker: shell dell'app in cache (offline), tile/font della mappa con cache a rotazione.
-const VER = 'missioni-v2-4';
+const VER = 'missioni-v2-5';
 const SHELL = ['./', './index.html', './css/fonts.css', './fonts/Inter-latin.woff2', './fonts/BarlowCondensed-latin-500.woff2', './fonts/BarlowCondensed-latin-600.woff2', './fonts/BarlowCondensed-latin-700.woff2', './fonts/BarlowCondensed-latin-800.woff2', './css/base.css', './css/game.css', './js/app.js', './js/store.js', './js/places.js', './js/style.js',
   './js/icons.js', './js/sfx.js', './js/codec.js', './js/config.js', './js/mp.js', './vendor/maplibre-gl.js', './vendor/maplibre-gl.css',
-  './manifest.webmanifest', './privacy.html', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png', './js/supabase.js', './vendor/supabase.js'];
+  './manifest.webmanifest', './privacy.html', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png', './js/supabase.js', './vendor/supabase.js',
+  './js/live.js', './js/rest.js', './js/qr.js', './vendor/qrcode.mjs', './css/pages.css'];
 const TILE_CACHE = 'missioni-tiles-1', TILE_MAX = 800;
 self.addEventListener('install', e => { e.waitUntil(caches.open(VER).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {

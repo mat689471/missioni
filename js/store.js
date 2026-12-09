@@ -18,9 +18,9 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 export {uid};
 
 export const DEF_REWARDS = [
-  {e: '☕', n: 'Colazione a letto', c: 3},
+  {e: '☕', n: 'Caffè offerto', c: 3},
   {e: '🎬', n: 'Scelgo io il film', c: 2},
-  {e: '💆', n: 'Massaggio di 15 minuti', c: 5},
+  {e: '🎵', n: 'Scelgo io la musica in auto', c: 5},
   {e: '🛋️', n: 'Giornata senza faccende', c: 8},
   {e: '🍝', n: 'Cena fuori offerta', c: 10}
 ];
@@ -35,7 +35,7 @@ export function fresh() {
     wallet: {earned: 0, spent: 0, credits: 0, creditsEarned: 0, xp: 0}, purchases: [], redeems: [],
     stats: {sent: 0, heartsGiven: 0, placesDone: 0},
     placeMissions: [], completions: [],
-    settings: {publicUrl: '', sound: true, threeD: true, poiLabels: true}
+    settings: {publicUrl: '', sound: true, threeD: true, poiLabels: true, demo: false}
   };
 }
 
@@ -64,7 +64,9 @@ export const localBackend = {
   saveState(S) { localStorage.setItem(KEY, JSON.stringify(S)); },
   async publishMission() { return null; },
   async recordCompletion() { return true; },
+  // solo il locale FINTO della modalità demo (i locali veri arrivano da rest.js listVenues)
   async listSponsored(bbox) {
+    if (!S.settings.demo) return [];
     if (!bbox) return SPONSORED_DEMO;
     const [w, s, e, n] = bbox;
     return SPONSORED_DEMO.filter(p => p.lng >= w && p.lng <= e && p.lat >= s && p.lat <= n);

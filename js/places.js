@@ -114,7 +114,7 @@ export function placeFromFeature(f) {
   if (!g) return null;
   const [lng, lat] = g;
   if (f.layer && f.layer.id === 'poi-sponsor' || p.sponsor) {
-    return {id: p.id, name: p.nm, cat: p.cat, lat: r5(lat), lng: r5(lng), sponsor: true, mult: +p.mult || 2, offer: p.offer, demo: !!p.demo, src: 'sponsor'};
+    return {id: p.id, name: p.nm, cat: p.cat, lat: r5(lat), lng: r5(lng), sponsor: true, venue: !!p.venue, mult: +p.mult || (p.venue ? 1 : 2), offer: p.offer, demo: !!p.demo, src: 'sponsor'};
   }
   const name = p.nm || p['name:it'] || p['name:latin'] || p.name;
   const cat = p.cat || catOf(p.class, p.subclass);
@@ -133,7 +133,7 @@ export const SPONSORED_DEMO = [{
 export function setSponsored(map, list) {
   const src = map.getSource('sponsor'); if (!src) return;
   src.setData({type: 'FeatureCollection', features: list.map(s => ({type: 'Feature', geometry: {type: 'Point', coordinates: [s.lng, s.lat]},
-    properties: {id: s.id, nm: s.name, cat: s.cat, mult: s.mult, offer: s.offer, demo: s.demo ? 1 : 0, sponsor: 1}}))});
+    properties: {id: s.id, nm: s.name, cat: s.cat, mult: s.mult, offer: s.offer, demo: s.demo ? 1 : 0, venue: s.venue ? 1 : 0, sponsor: 1}}))});
 }
 
 /* ---------- Overpass (su richiesta, con cache e limite di frequenza) ---------- */
@@ -197,7 +197,7 @@ const pick = a => a[Math.floor(Math.random() * a.length)];
 export function makePlaceMission(pl, uid) {
   const c = CATS[pl.cat] || CATS.monumento;
   const mult = pl.sponsor ? (pl.mult || 2) : 1;
-  return {id: uid(), placeId: pl.id, name: pl.name, cat: pl.cat, lat: pl.lat, lng: pl.lng, sponsor: !!pl.sponsor, demo: !!pl.demo,
+  return {id: uid(), placeId: pl.id, name: pl.name, cat: pl.cat, lat: pl.lat, lng: pl.lng, sponsor: !!pl.sponsor, venue: !!pl.venue, demo: !!pl.demo,
     title: pick(c.t).replace('{n}', pl.name), credits: c.credits * mult, mult, offer: pl.sponsor ? (pl.offer || '') : '', createdAt: Date.now()};
 }
 // sceglie fino a n posti vicini, vari per categoria, escludendo quelli fatti nelle ultime 20 ore
