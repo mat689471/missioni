@@ -50,6 +50,7 @@ export async function createSupabaseBackend(cfg) {
     async signInEmail(email) { return unwrap(await sb.auth.signInWithOtp({email, options: {emailRedirectTo: redirect(), shouldCreateUser: true}})); },
     async signInAnon() { return unwrap(await sb.auth.signInAnonymously()); },
     async signInGoogle() { return unwrap(await sb.auth.signInWithOAuth({provider: 'google', options: {redirectTo: redirect()}})); },
+    async deleteAccount() { unwrap(await sb.rpc('delete_my_account')); try { await sb.auth.signOut(); } catch (_) {} },
     async signOut() { try { await sb.auth.signOut(); } catch (_) {} },
     async myProfile(uid) { return unwrap(await sb.from('profiles').select('*').eq('id', uid).maybeSingle()); },
     async saveProfile(nickname, avatar) { return unwrap(await sb.rpc('save_profile', {p_nickname: nickname, p_avatar: avatar})); },

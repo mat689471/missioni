@@ -328,7 +328,7 @@ function checkArrivals() {
     if (inRange(pm) && !arrivedTold.has(pm.id)) {
       arrivedTold.add(pm.id); changed = true;
       SFX.blip(); banner('Sei arrivato', pm.title);
-      try { navigator.vibrate && navigator.vibrate([40, 30, 40]); } catch (_) {}
+      try { if (navigator.vibrate && (!navigator.userActivation || navigator.userActivation.hasBeenActive)) navigator.vibrate([40, 30, 40]); } catch (_) {}
     }
   }
   if (changed) refreshMap();
@@ -652,9 +652,9 @@ const V = {
       <div class="fld"><label class="k" for="pU">Indirizzo pubblico dell'app <span class="opt">per i link</span></label><input id="pU" class="in" data-s="settings.publicUrl" value="${esc(S.settings.publicUrl)}" placeholder="https://tuonome.github.io/missioni/" inputmode="url" autocomplete="off">
         <p class="mu sm" style="margin-top:6px">${isLocalBase() ? '⚠️ Stai usando l\'app in locale: i link funzionano solo se metti qui l\'indirizzo dove è pubblicata. In alternativa usa «Copia codice» e il partner lo incolla qui sotto.' : 'I link condivisi aprono: ' + esc(baseUrl())}</p></div>
       <div class="fld"><label class="k" for="impT">Importa link o codice</label><textarea id="impT" class="in" rows="2" placeholder="Incolla qui un link o un codice ricevuto"></textarea><button class="btn ghost sm mt8" data-act="import">Importa</button></div>
-      ${installEvt ? `<button class="btn" data-act="install">${ic('download')} Installa app</button>` : `<p class="mu sm">${isIOS() ? 'Per installarla: tasto Condividi di Safari → «Aggiungi alla schermata Home».' : 'Per installarla come app: apri la versione pubblicata in https e usa «Installa app» dal menu del browser.'}</p>`}
+      ${matchMedia('(display-mode: standalone)').matches ? '' : installEvt ? `<button class="btn" data-act="install">${ic('download')} Installa app</button>` : `<p class="mu sm">${isIOS() ? 'Per installarla: tasto Condividi di Safari → «Aggiungi alla schermata Home».' : 'Per installarla come app: apri la versione pubblicata in https e usa «Installa app» dal menu del browser.'}</p>`}
       <div class="two mt"><button class="btn ghost sm" data-act="export">Esporta dati</button><button class="btn ghost sm danger" data-act="reset">Azzera tutto</button></div>
-      <p class="mu sm mt">Mappa: OpenFreeMap · OpenMapTiles · dati © OpenStreetMap. Ricerca indirizzi: Nominatim.</p>`;
+      <p class="mu sm mt">Mappa: OpenFreeMap · OpenMapTiles · dati © OpenStreetMap. Ricerca indirizzi: Nominatim. <a class="lnk" href="privacy.html" target="_blank" rel="noopener">Informativa privacy</a></p>`;
   }
 };
 const F = {
@@ -820,7 +820,7 @@ function fx({kicker = '', t1 = 'Missione', t2 = 'Compiuta', sub = '', h = 0, cre
     el.className = ''; el.hidden = false;
     SFX.complete(); if (credits) setTimeout(() => SFX.credits(), 1100); if (lv) setTimeout(() => SFX.levelUp(), 1650);
     confetti(el.querySelector('canvas'), !!credits);
-    try { navigator.vibrate && navigator.vibrate([60, 40, 140]); } catch (_) {}
+    try { if (navigator.vibrate && (!navigator.userActivation || navigator.userActivation.hasBeenActive)) navigator.vibrate([60, 40, 140]); } catch (_) {}
     const t0 = Date.now(); let closed = false;
     const close = force => {
       if (closed || (!force && Date.now() - t0 < 1300)) return;
@@ -1200,7 +1200,7 @@ else {
 // Multigiocatore: si accende solo se js/config.js ha supabaseUrl + anonKey
 const mpCtx = {
   map: () => map, userPos: () => (gpsTest ? null : userPos), toast, banner, fx, modal, closeModal, ask, prompt: promptText, openShare, SFX,
-  render, renderHUD: () => renderHdr(), go, focusOn, visiblePlaces, baseUrl,
+  render, renderHUD: () => renderHdr(), myName: () => S.me.name, go, focusOn, visiblePlaces, baseUrl,
   selectedPlace: () => placeSel ? (placeSel.place || (placeSel.pm && {id: placeSel.pm.placeId, name: placeSel.pm.name, cat: placeSel.pm.cat, lat: placeSel.pm.lat, lng: placeSel.pm.lng})) : null,
   refreshCard: () => { if (placeSel && view !== 'edit') refreshMap(); },
   renderIfView: vs => {

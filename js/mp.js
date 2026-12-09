@@ -37,7 +37,8 @@ let lastSent = null, dwell = null, pollT = null, refreshT = null, unsub = null;
 export async function initMP(ctx) {
   C = ctx;
   const m = location.hash.match(/[#&]g=([A-Za-z0-9]{6})/);
-  if (m) { MP.pendingJoin = m[1].toUpperCase(); try { history.replaceState(null, '', location.href.split('#')[0]); } catch (_) {} }
+  if (m) { MP.pendingJoin = m[1].toUpperCase(); try { localStorage.setItem('missioni.pj', MP.pendingJoin); history.replaceState(null, '', location.href.split('#')[0]); } catch (_) {} }
+  else { try { MP.pendingJoin = localStorage.getItem('missioni.pj') || null; } catch (_) {} } // sopravvive al link di accesso via email
   const cfg = window.__MISSIONI_CONFIG__ || CONFIG;
   if (!cfg || !cfg.supabaseUrl || !cfg.anonKey) {                  // modalità locale
     if (MP.pendingJoin) C.toast('Il gioco di gruppo non è ancora attivo su questa versione', 'err');
@@ -66,7 +67,7 @@ async function setSession(session) {
 }
 async function afterProfile() {
   if (MP.pendingJoin) {
-    const code = MP.pendingJoin; MP.pendingJoin = null;
+    const code = MP.pendingJoin; MP.pendingJoin = null; try { localStorage.removeItem('missioni.pj'); } catch (_) {}
     try { await MP.be.joinGroup(code); C.toast('Sei entrato nel gruppo'); C.go('group'); } catch (e) { C.toast(e.message, 'err'); }
   }
   heartbeat(true);
@@ -233,9 +234,10 @@ export function viewGroup() {
     <button class="btn" data-act="mp:email">${ic('mail')} Mandami il link di accesso</button>
     <button class="btn ghost mt8" data-act="mp:google">Accedi con Google</button>
     <button class="btn txt mt8" data-act="mp:anon">Gioca subito senza email</button>
-    <p class="mu sm mt">Niente password: ricevi un link via email. «Senza email» crea un account solo su questo telefono (se cancelli i dati del browser lo perdi). La posizione si condivide solo col tuo gruppo e solo con l'app aperta.</p>`;
+    <p class="mu sm mt">Niente password: ricevi un link via email. «Senza email» crea un account solo su questo telefono (se cancelli i dati del browser lo perdi). La posizione si condivide solo col tuo gruppo e solo con l'app aperta. <a class="lnk" href="privacy.html" target="_blank" rel="noopener">Informativa privacy</a></p>`;
   if (MP.needProfile || !MP.profile) {
     const av = MP.draftAvatar || AVATARS[0];
+    if (MP.draftNick == null) MP.draftNick = (C.myName && C.myName()) || '';
     return `<div class="k">Profilo giocatore</div><div class="h1">Chi sei in gioco?</div>
       <div class="fld"><label class="k" for="mpNick">Nickname</label><input id="mpNick" class="in" maxlength="24" placeholder="es. Mattia" value="${esc(MP.draftNick || '')}"></div>
       <div class="fld"><div class="k">Avatar</div><div class="avgrid">${AVATARS.map(a => `<button class="${a === av ? 'on' : ''}" data-act="mp:av" data-v="${a}">${a}</button>`).join('')}</div>
@@ -264,7 +266,9 @@ export function viewGroup() {
     ${MP.err ? `<div class="warn">${ic('alert')}<div>${esc(MP.err)}</div></div>` : ''}
     ${groups || '<p class="mu">Non sei ancora in un gruppo. Creane uno e invita famiglia e amici, oppure entra con un codice.</p>'}
     <div class="two mt"><button class="btn sm" data-act="mp:create">${ic('plus')} Crea gruppo</button><button class="btn ghost sm" data-act="mp:join">Entra con codice</button></div>
-    <button class="btn txt sm mt" data-act="mp:logout">Esci dall'account</button>`;
+    <button class="btn txt sm mt" data-act="mp:logout">Esci dall'account</button>
+    <button class="btn txt sm danger" data-act="mp:delacc">Elimina il mio account e i miei dati</button>
+    <p class="mu sm"><a class="lnk" href="privacy.html" target="_blank" rel="noopener">Informativa privacy</a></p>`;
 }
 function memberCard(m) {
   const me = m.user_id === MP.uid;
@@ -308,7 +312,11 @@ export async function handle(a, el) {
       catch (e) { C.toast(e.message, 'err'); }
       return true;
     }
-    case 'mp:logout': stopLive(); clearFriends(); await MP.be.signOut(); MP.uid = null; MP.profile = null; MP.groups = []; C.render(); return true;
+    case 'mp:logout': {
+      const anon = MP.session && MP.session.user && MP.session.user.is_anonymous;
+      if (!await C.ask(anon ? 'Account senza email: se esci perdi crediti e gruppi per sempre. Uscire?' : 'Uscire dall\'account?', 'Esci', true)) return true;
+    }
+      stopLive(); clearFriends(); await MP.be.signOut(); MP.uid = null; MP.profile = null; MP.groups = []; C.render(); return true;
     case 'mp:create': {
       const name = await C.prompt('Nome del gruppo', 'Famiglia, Amici del calcetto…');
       if (!name) return true;
@@ -328,6 +336,12 @@ export async function handle(a, el) {
         text: `🎮 Entra nel mio gruppo «${g.name}» su Missioni`, link, code: g.invite_code});
       return true;
     }
+    case 'mp:delacc':
+      if (await C.ask('Eliminare account, crediti, gruppi e posizione? Non si torna indietro.', 'Elimina', true)) {
+        try { await MP.be.deleteAccount(); stopLive(); clearFriends(); MP.uid = null; MP.profile = null; MP.groups = []; MP.herePlace = null; MP.here = []; C.render(); C.toast('Account eliminato'); }
+        catch (e) { C.toast('Eliminazione non riuscita: ' + e.message, 'err'); }
+      }
+      return true;
     case 'mp:leave': if (await C.ask('Uscire dal gruppo?', 'Esci', true)) { try { await MP.be.leaveGroup(id); await refreshAll(); } catch (e) { C.toast(e.message, 'err'); } } return true;
     case 'mp:show': { const m = allMembers().find(x => x.user_id === el.dataset.uid); if (m && m.lat != null) C.focusOn({lat: m.lat, lng: m.lng}, 17); return true; }
     case 'mp:checkin': { const pl = C.selectedPlace(); if (pl) { const d = C.userPos() ? distM(C.userPos(), [pl.lat, pl.lng]) : null; await checkin(pl, d == null || d > ENTER_M, false); } return true; }

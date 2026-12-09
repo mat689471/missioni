@@ -1,7 +1,10 @@
 // Effetti sonori sintetizzati (WebAudio), ripresi dalla v1.
 export function makeSFX(isOn) {
-  let ctx, master;
+  let ctx, master, unlocked = false;
+  // il browser vieta l'audio prima di un gesto dell'utente: niente AudioContext finché non tocca lo schermo
+  for (const ev of ['pointerdown', 'touchstart', 'keydown']) addEventListener(ev, () => { unlocked = true; }, {once: true, capture: true, passive: true});
   function a() {
+    if (!ctx && !unlocked) return null;
     if (!ctx) {
       const C = window.AudioContext || window.webkitAudioContext;
       if (!C) return null;

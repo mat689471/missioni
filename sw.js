@@ -1,8 +1,8 @@
 // Service worker: shell dell'app in cache (offline), tile/font della mappa con cache a rotazione.
-const VER = 'missioni-v2-3';
-const SHELL = ['./', './index.html', './css/base.css', './css/game.css', './js/app.js', './js/store.js', './js/places.js', './js/style.js',
+const VER = 'missioni-v2-4';
+const SHELL = ['./', './index.html', './css/fonts.css', './fonts/Inter-latin.woff2', './fonts/BarlowCondensed-latin-500.woff2', './fonts/BarlowCondensed-latin-600.woff2', './fonts/BarlowCondensed-latin-700.woff2', './fonts/BarlowCondensed-latin-800.woff2', './css/base.css', './css/game.css', './js/app.js', './js/store.js', './js/places.js', './js/style.js',
   './js/icons.js', './js/sfx.js', './js/codec.js', './js/config.js', './js/mp.js', './vendor/maplibre-gl.js', './vendor/maplibre-gl.css',
-  './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
+  './manifest.webmanifest', './privacy.html', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png', './js/supabase.js', './vendor/supabase.js'];
 const TILE_CACHE = 'missioni-tiles-1', TILE_MAX = 800;
 self.addEventListener('install', e => { e.waitUntil(caches.open(VER).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {
@@ -27,7 +27,8 @@ self.addEventListener('fetch', e => {
   // stesso sito: shell in cache, rete come riserva; la navigazione prova prima la rete
   if (u.origin === location.origin) {
     if (e.request.mode === 'navigate') {
-      e.respondWith(fetch(e.request).then(r => { caches.open(VER).then(c => c.put('./index.html', r.clone())); return r; }).catch(() => caches.match('./index.html')));
+      const isApp = /\/(index\.html)?$/.test(u.pathname);   // solo la home aggiorna la copia offline (non privacy.html ecc.)
+      e.respondWith(fetch(e.request).then(r => { if (isApp && r.ok) { const c2 = r.clone(); caches.open(VER).then(c => c.put('./index.html', c2)); } return r; }).catch(() => caches.match(isApp ? './index.html' : e.request).then(h => h || caches.match('./index.html'))));
       return;
     }
     e.respondWith(caches.match(e.request, {ignoreSearch: true}).then(hit => hit || fetch(e.request)));
