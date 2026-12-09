@@ -3,6 +3,7 @@ import {buildStyle, ATTRIBUTION} from './style.js';
 import {P, ic, HEART, HEART_D, hearts, COIN, cr} from './icons.js';
 import {makeSFX} from './sfx.js';
 import {pack, unpack} from './codec.js';
+import * as MP from './mp.js';
 import {S, save, subscribe, getBackend, lvl, heartsWallet as wallet, byId, uid, resetAll} from './store.js';
 import {CATS, SPONSOR_COLOR, PLACE_LAYERS, addPlaceIcons, addPlaceLayers, setPlaceLabels, placeFromFeature, setSponsored,
   fetchOverpass, mergeOverpass, overpassFeatures, overpassReady, catOf, makePlaceMission, suggest, distM} from './places.js';
@@ -201,6 +202,7 @@ function cardPlace(pl) {
         : `<button class="btn sm" data-act="takePlace">${ic('target')} Missione nel posto · +${credits} crediti</button>`}
       <button class="btn ghost sm" data-act="missionHere">${ic('plus')} Crea missione qui</button>
     </div>
+    ${MP.placeSection(pl)}
     <div class="mc-foot"><span>${ic('pin', 'sm')} ${pl.lat.toFixed(5)}, ${pl.lng.toFixed(5)}</span><a class="lnk" target="_blank" rel="noopener" href="${navLink(pl)}">Naviga ↗</a></div>`;
 }
 function cardPlaceMission(pm) {
@@ -215,7 +217,9 @@ function cardPlaceMission(pm) {
     <div class="mc-title" style="margin:10px 0 6px">${esc(pm.title)}</div>
     <div class="mc-rew">${cr('+' + pm.credits)} <span>crediti${pm.mult > 1 ? ` (×${pm.mult} sponsor)` : ''}</span></div>
     ${pm.sponsor && pm.offer ? `<div class="sp-offer">${esc(pm.offer)}</div>` : ''}
+    ${MP.pmBonus(pm)}
     <div class="pc-acts">${action}</div>
+    ${MP.placeSection({id: pm.placeId, name: pm.name, cat: pm.cat, lat: pm.lat, lng: pm.lng})}
     <div class="mc-foot"><span>${ic('pin', 'sm')} ${esc(pm.name)}${d != null ? ' · ' + fmtDist(d) : ''}</span><a class="lnk" target="_blank" rel="noopener" href="${navLink(pm)}">Naviga ↗</a></div>`;
 }
 function showCard(html, pos) {
@@ -240,17 +244,22 @@ function placeCard() {
     x = Math.max(o.l + 12, Math.min(x, s.x - cw - 12));
     y = Math.min(Math.max(hudBottom() + 10, y), s.y - ch - 12);
   } else { x = (s.x - cw) / 2; y = hudBottom() + 8; }
+  // la card non deve mai finire sotto il pannello: se è lunga scorre
+  const maxH = Math.max(160, (isDesk() ? s.y - 24 : s.y - o.b - y - 10));
+  if (c.style.maxHeight !== maxH + 'px') { c.style.maxHeight = maxH + 'px'; c.style.overflowY = 'auto'; }
   c.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px)`;
 }
 
 /* ================= HUD ================= */
+const myXp = () => MP.loggedIn() ? MP.xp() : S.wallet.xp;
+const myCredits = () => MP.loggedIn() ? MP.credits() : S.wallet.credits;
 let shownCredits = S.wallet.credits;
 function renderHUD() {
-  const L_ = lvl(S.wallet.xp);
+  const L_ = lvl(myXp());
   $('#hLv').textContent = `LV ${L_.l} · ${L_.title}`;
   $('#hXp i').style.width = (L_.into / L_.need * 100) + '%';
   $('#hHearts b').textContent = wallet();
-  const target = S.wallet.credits, el = $('#hCr b');
+  const target = myCredits(), el = $('#hCr b');
   if (target === shownCredits) { el.textContent = target; return; }
   const from = shownCredits, t0 = performance.now(); shownCredits = target;
   $('#hCr').classList.add('bump');
@@ -287,7 +296,8 @@ function onPos(p) {
     }
   }
   checkArrivals();
-  getBackend().updatePresence({lat: userPos[0], lng: userPos[1], heading});
+  if (MP.MP.enabled) MP.onPos(userPos[0], userPos[1], userAcc, heading);
+  else getBackend().updatePresence({lat: userPos[0], lng: userPos[1], heading});
   if (!lastRenderPos || distM(lastRenderPos, userPos) > 25) {
     lastRenderPos = userPos;
     if (view === 'edit') refreshMap(); else render();
@@ -407,6 +417,7 @@ function takePlace(pl) {
 }
 async function completePlace(pm, simulated) {
   SFX.unlock();
+  if (MP.loggedIn()) return completePlaceOnline(pm, simulated);
   const before = lvl(S.wallet.xp).l;
   S.wallet.credits += pm.credits; S.wallet.creditsEarned += pm.credits; S.wallet.xp += pm.credits;
   S.stats.placesDone = (S.stats.placesDone || 0) + 1;
@@ -418,6 +429,37 @@ async function completePlace(pm, simulated) {
   const after = lvl(S.wallet.xp);
   await fx({kicker: pm.sponsor ? 'Missione sponsorizzata' : 'Missione nel posto', sub: pm.title, credits: pm.credits, lv: after.l > before ? after : null});
   renderHUD();
+}
+
+// Modalità online: i crediti li assegna il server (distanza, cooldown 20 h, bonus gruppo/sponsor)
+let awarding = false;
+async function completePlaceOnline(pm, simulated) {
+  if (simulated || !userPos) return toast('Serve il GPS per i crediti online', 'err');
+  if (awarding) return; awarding = true;
+  const before = lvl(myXp()).l;
+  let r;
+  try { r = await MP.completePlace(pm); }
+  catch (e) { toast(e.message, 'err'); return; }
+  finally { awarding = false; }
+  S.stats.placesDone = (S.stats.placesDone || 0) + 1;
+  S.completions.push({kind: 'luogo', placeId: pm.placeId, name: pm.name, title: pm.title, credits: r.credits, at: Date.now(), lat: pm.lat, lng: pm.lng, online: true});
+  S.placeMissions = S.placeMissions.filter(x => x.id !== pm.id);
+  placeSel = null; save(); render();
+  const after = lvl(myXp());
+  const bits = [r.mult_sponsor > 1 ? `sponsor ×${r.mult_sponsor}` : '', r.mult_group > 1 ? `insieme al gruppo ×${r.mult_group}` : ''].filter(Boolean).join(' · ');
+  await fx({kicker: r.mult_group > 1 ? `Siete in ${r.group_peers_here + 1} qui: crediti ×2` : pm.sponsor ? 'Missione sponsorizzata' : 'Missione nel posto',
+    sub: pm.title + (bits ? ` · ${bits}` : ''), credits: r.credits, lv: after.l > before ? after : null});
+  renderHUD();
+}
+function promptText(label, placeholder = '') {
+  return new Promise(res => {
+    let v = null;
+    modal(`<div class="h2">${esc(label)}</div><input id="pmtIn" class="in" maxlength="40" placeholder="${esc(placeholder)}">
+      <div class="two mt"><button class="btn ghost sm" data-act="modalClose">Annulla</button><button class="btn sm" id="pmtOk">OK</button></div>`, {onClose: () => res(v)});
+    const inp = $('#pmtIn'); inp.focus();
+    const ok = () => { v = inp.value.trim() || null; closeModal(); };
+    $('#pmtOk').onclick = ok; inp.onkeydown = e => { if (e.key === 'Enter') ok(); };
+  });
 }
 
 /* ================= GEOCODING (Nominatim) ================= */
@@ -513,6 +555,7 @@ function pmItemHTML(pm) {
     <div class="mi-r">${cr(pm.credits)}<div class="mi-d">${distTo(pm)}</div></div></button>`;
 }
 const V = {
+  group() { return MP.viewGroup(); },
   list() {
     const act = S.missions.filter(m => m.status === 'attiva'), done = S.missions.filter(m => m.status === 'completata');
     const tabs = `<div class="tabs t3"><button class="${listTab === 'posti' ? 'on' : ''}" data-act="tab" data-v="posti">Nei posti<b>${S.placeMissions.length}</b></button><button class="${listTab === 'attive' ? 'on' : ''}" data-act="tab" data-v="attive">Di coppia<b>${act.length}</b></button><button class="${listTab === 'completate' ? 'on' : ''}" data-act="tab" data-v="completate">Fatte<b>${done.length + S.completions.filter(c => c.kind === 'luogo').length}</b></button></div>`;
@@ -625,10 +668,11 @@ const F = {
     return '';
   }
 };
-const NAV = [['list', 'Missioni', 'list'], ['edit', 'Nuova', 'plus'], ['shop', 'Negozio', 'bag'], ['profile', 'Profilo', 'user']];
+const NAV0 = [['list', 'Missioni', 'list'], ['edit', 'Nuova', 'plus'], ['shop', 'Negozio', 'bag'], ['profile', 'Profilo', 'user']];
+const navItems = () => MP.MP.enabled ? [NAV0[0], NAV0[1], ['group', 'Gruppo', 'users'], NAV0[2], NAV0[3]] : NAV0;
 
 function renderHdr() {
-  const L_ = lvl(S.wallet.xp), nm = S.me.name || 'Giocatore';
+  const L_ = lvl(myXp()), nm = (MP.loggedIn() && MP.MP.profile.nickname) || S.me.name || 'Giocatore';
   $('#hdr').innerHTML = `<div class="av">${esc(initial(nm))}</div><div class="hmeta"><div class="hname">${esc(nm)}</div><span class="tag">LV ${L_.l} · ${L_.title}</span></div>
     <div class="hheart" title="Cuori disponibili">${HEART}<span>${wallet()}</span></div>
     <button class="hbtn" data-act="go" data-v="profile" aria-label="Profilo">${ic('user')}</button>`;
@@ -644,7 +688,8 @@ function render() {
   body.scrollTop = keep;
   $('#foot').innerHTML = F[view] ? F[view]() : '';
   const navOn = view === 'detail' ? 'list' : view;
-  $('#nav').innerHTML = NAV.map(([v, l, i]) => `<button class="${navOn === v ? 'on' : ''} ${v === 'edit' ? 'plus' : ''}" data-act="go" data-v="${v}">${ic(i)}<span>${l}</span></button>`).join('');
+  $('#nav').classList.toggle('n5', MP.MP.enabled);
+  $('#nav').innerHTML = navItems().map(([v, l, i]) => `<button class="${navOn === v ? 'on' : ''} ${v === 'edit' ? 'plus' : ''}" data-act="go" data-v="${v}">${ic(i)}<span>${l}</span></button>`).join('');
   refreshMap();
   setSheet(sheetI);
 }
@@ -1016,6 +1061,7 @@ document.addEventListener('click', async e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const a = b.dataset.act, v = b.dataset.v, i = +b.dataset.i, id = b.dataset.id;
   const m = detailId ? byId(detailId) : null;
+  if (a.startsWith('mp:')) { if (MP.MP.enabled) await MP.handle(a, b); return; }
   switch (a) {
     case 'go': go(v); break;
     case 'tab': listTab = v; render(); break;
@@ -1097,6 +1143,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && !$('#modal').hidden && !$('#modal').dataset.locked) closeModal();
 });
 document.addEventListener('change', e => {
+  if (e.target.dataset.mp) { MP.change(e.target); return; }
   const t = e.target, path = t.dataset.s; if (!path) return;
   const [a, b] = path.split('.');
   S[a][b] = t.type === 'checkbox' ? t.checked : t.value.trim();
@@ -1150,5 +1197,18 @@ else {
   if (act.length) setTimeout(() => fitPositions(act), 400);
   if (!S.me.name) onboarding();
 }
+// Multigiocatore: si accende solo se js/config.js ha supabaseUrl + anonKey
+const mpCtx = {
+  map: () => map, userPos: () => (gpsTest ? null : userPos), toast, banner, fx, modal, closeModal, ask, prompt: promptText, openShare, SFX,
+  render, renderHUD: () => renderHdr(), go, focusOn, visiblePlaces, baseUrl,
+  selectedPlace: () => placeSel ? (placeSel.place || (placeSel.pm && {id: placeSel.pm.placeId, name: placeSel.pm.name, cat: placeSel.pm.cat, lat: placeSel.pm.lat, lng: placeSel.pm.lng})) : null,
+  refreshCard: () => { if (placeSel && view !== 'edit') refreshMap(); },
+  renderIfView: vs => {
+    const ae = document.activeElement;
+    if (ae && $('#body').contains(ae) && /INPUT|SELECT|TEXTAREA/.test(ae.tagName)) return;   // non disturbare chi sta scrivendo
+    if (vs.includes(view)) render();
+  }
+};
+MP.initMP(mpCtx).then(on => { if (on) { render(); if (location.hash === '' && MP.MP.pendingJoin) go('group'); } });
 // API di debug per i test automatici (nessun effetto in uso normale)
-window.__missioni = {S, get map() { return map; }, get ready() { return mapReady; }, refreshContracts, completePlace, selectPlace, selectPlaceMission, fx, visiblePlaces, render};
+window.__missioni = {S, get map() { return map; }, get ready() { return mapReady; }, refreshContracts, completePlace, selectPlace, selectPlaceMission, fx, visiblePlaces, render, go, MP: MP.MP, mpRefresh: MP.refresh, get userPos() { return userPos; }};

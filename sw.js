@@ -1,7 +1,7 @@
 // Service worker: shell dell'app in cache (offline), tile/font della mappa con cache a rotazione.
-const VER = 'missioni-v2-1';
+const VER = 'missioni-v2-3';
 const SHELL = ['./', './index.html', './css/base.css', './css/game.css', './js/app.js', './js/store.js', './js/places.js', './js/style.js',
-  './js/icons.js', './js/sfx.js', './js/codec.js', './js/supabase.js', './vendor/maplibre-gl.js', './vendor/maplibre-gl.css',
+  './js/icons.js', './js/sfx.js', './js/codec.js', './js/config.js', './js/mp.js', './vendor/maplibre-gl.js', './vendor/maplibre-gl.css',
   './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 const TILE_CACHE = 'missioni-tiles-1', TILE_MAX = 800;
 self.addEventListener('install', e => { e.waitUntil(caches.open(VER).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });

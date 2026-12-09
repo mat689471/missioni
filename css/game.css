@@ -96,3 +96,64 @@
 .fx-cr span{font-size:56px;line-height:1}
 .fx-cr small{font-size:18px;letter-spacing:.2em;text-transform:uppercase;align-self:flex-end;margin-bottom:8px}
 .mi.pm{border-left-color:var(--mc)}
+
+/* ================= MULTIGIOCATORE (fase 2) ================= */
+#nav.n5{grid-template-columns:repeat(5,1fr)}
+#nav.n5 button{font-size:11px;letter-spacing:.05em}
+.mav{--h:200;display:inline-grid;place-items:center;width:34px;height:34px;flex:none;border-radius:50%;font-size:19px;line-height:1;
+  background:radial-gradient(circle at 35% 30%,hsl(var(--h) 90% 62% / .55),hsl(var(--h) 80% 30% / .85));box-shadow:0 0 0 2px hsl(var(--h) 95% 65%),0 0 14px hsl(var(--h) 95% 60% / .55)}
+.mav.big{width:54px;height:54px;font-size:30px}
+.dot{width:10px;height:10px;border-radius:50%;background:#5b6180;box-shadow:0 0 0 2px var(--p1,#0d1030);flex:none}
+.dot.on{background:#3dff9a;box-shadow:0 0 0 2px var(--p1,#0d1030),0 0 8px #3dff9a}
+.rbadge{font-family:var(--cond);font-weight:800;font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;padding:2px 7px;border-radius:3px;background:rgba(255,79,216,.18);color:#ff9be9;border:1px solid rgba(255,79,216,.5);white-space:nowrap}
+.rbadge.g{background:rgba(61,255,154,.12);color:#8dffc4;border-color:rgba(61,255,154,.45)}
+.rbadge.s{background:rgba(120,140,255,.12);color:#b8c2ff;border-color:rgba(120,140,255,.4)}
+.me-row{display:flex;align-items:center;gap:14px;margin:6px 0 14px}
+.ghostt{margin:4px 0 14px;padding:10px 12px;border:1px solid var(--ln);background:rgba(255,255,255,.03)}
+.ghostt small{color:var(--mu);font-weight:400}
+.okbox{display:flex;gap:10px;align-items:flex-start;background:rgba(61,255,154,.08);border:1px solid rgba(61,255,154,.4);color:#c8ffe2;padding:10px 12px;font-size:13.5px;margin:10px 0}
+.okbox .ic{color:#3dff9a;flex:none}
+.grp{border:1px solid var(--ln);background:linear-gradient(180deg,rgba(120,80,255,.08),rgba(0,0,0,0));padding:14px;margin:14px 0}
+.grp-h{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.grp-h .h2{margin:2px 0 4px;font-size:24px}
+.code{font-family:ui-monospace,Menlo,monospace;letter-spacing:.14em;color:#ffd75e}
+.mlist{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+.mcard2{position:relative;display:flex;align-items:center;gap:10px;padding:9px 10px;background:rgba(255,255,255,.035);border:1px solid var(--ln)}
+.mcard2>.dot{position:absolute;left:36px;top:34px}
+.mcard2.on{border-color:rgba(61,255,154,.35)}
+.mc2-main{flex:1;min-width:0}
+.mc2-main b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mc2-r{display:flex;flex-direction:column;align-items:flex-end;gap:4px;max-width:46%}
+.rsel{padding:6px 8px;font-size:13px;min-height:0;width:auto;max-width:100%}
+.rcust{padding:5px 8px;font-size:13px;min-height:0;width:120px}
+.mc2-r .lnk{font-size:12.5px}
+.gm{display:flex;gap:10px;align-items:center;padding:9px 0;border-bottom:1px dashed var(--ln)}
+.gm-main{flex:1;min-width:0}.gm-r{display:flex;align-items:center;gap:8px}
+.gm.ok{opacity:.6}
+.avgrid{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin-bottom:8px}
+.avgrid button{font-size:24px;padding:6px 0;border:1px solid var(--ln);background:rgba(255,255,255,.03);border-radius:6px}
+.avgrid button.on{border-color:var(--pk);box-shadow:0 0 0 2px var(--pk),0 0 14px rgba(255,79,216,.5);background:rgba(255,79,216,.15)}
+.btn.danger,.btn.txt.danger{color:var(--bad,#ff5a6e)}
+/* card del posto: chi c'è ora */
+.whohere{margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,.1)}
+.wh-h{display:flex;align-items:center;gap:7px;font-family:var(--cond);font-weight:800;letter-spacing:.08em;text-transform:uppercase;font-size:13px;color:#b8c2ff}
+.wh-c{margin-left:auto;color:#8dffc4;font-size:12.5px}
+.live-dot{width:8px;height:8px;border-radius:50%;background:#3dff9a;box-shadow:0 0 8px #3dff9a;animation:livep 1.6s infinite}
+@keyframes livep{50%{opacity:.35}}
+.wh-list{display:flex;flex-direction:column;gap:6px;margin:8px 0}
+.wh-row{display:flex;align-items:center;gap:8px;font-size:14px}
+.wh-row .mav{width:28px;height:28px;font-size:16px}
+.wh-row small{margin-left:auto;color:var(--mu)}
+.wh-row.wst b{color:#d9ddff}
+.wh-note{margin:6px 0 0}
+.gbonus{display:flex;align-items:center;gap:7px;margin:8px 0;padding:7px 10px;font-family:var(--cond);font-weight:800;letter-spacing:.06em;text-transform:uppercase;font-size:14px;
+  color:#1a1030;background:linear-gradient(90deg,#3dff9a,#ffd75e);box-shadow:0 0 18px rgba(61,255,154,.45)}
+/* amici sulla mappa */
+.friend{z-index:6;display:flex;flex-direction:column;align-items:center;cursor:pointer;filter:drop-shadow(0 4px 10px rgba(0,0,0,.6))}
+.friend .fr-av{--h:200;position:relative;display:grid;place-items:center;width:44px;height:44px;border-radius:50%;font-size:25px;
+  background:radial-gradient(circle at 35% 30%,hsl(var(--h) 90% 62% / .7),hsl(var(--h) 80% 25% / .95));box-shadow:0 0 0 3px hsl(var(--h) 95% 65%),0 0 20px hsl(var(--h) 95% 60% / .8)}
+.friend .fr-av .dot{position:absolute;right:-1px;bottom:1px}
+.friend .fr-tag{margin-top:6px;display:flex;gap:5px;align-items:center;padding:2px 7px;background:rgba(10,12,40,.88);border:1px solid rgba(255,255,255,.18);font-size:12.5px;white-space:nowrap;color:#fff}
+.friend .fr-tag span{font-family:var(--cond);font-weight:800;text-transform:uppercase;letter-spacing:.06em;font-size:10.5px;color:#ff9be9}
+.friend .fr-seen{font-size:10.5px;color:#cfd3ff;background:rgba(10,12,40,.7);padding:0 5px;margin-top:2px;white-space:nowrap}
+.friend.off{opacity:.62}.friend.off .fr-av{filter:grayscale(.6)}
